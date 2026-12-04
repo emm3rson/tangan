@@ -1,4 +1,3 @@
-use std::io::Write;
 use std::path::Path;
 
 use crate::errors::ProcessingError;
@@ -7,18 +6,6 @@ use crate::services::export;
 
 use super::inspect::{MAX_PDF_BYTES, MAX_PDF_PAGES};
 
-/// Configure bundled CMap directory if not already set.
-pub fn ensure_bcmaps_configured() {
-  if std::env::var("PDF_INSPECTOR_BCMAPS_DIR").is_err() {
-    let manifest_bcmaps = Path::new(env!("CARGO_MANIFEST_DIR"))
-      .join("resources")
-      .join("bcmaps");
-    if manifest_bcmaps.exists() {
-      std::env::set_var("PDF_INSPECTOR_BCMAPS_DIR", manifest_bcmaps);
-    }
-  }
-}
-
 pub struct ConvertedPdf {
   pub markdown: String,
   pub ocr_pages: Vec<u32>,
@@ -26,8 +13,6 @@ pub struct ConvertedPdf {
 
 /// Extracts Markdown from a single PDF path.
 pub fn extract_pdf_markdown(source_path: &Path) -> Result<ConvertedPdf, ProcessingError> {
-  ensure_bcmaps_configured();
-
   if !source_path.exists() {
     return Err(ProcessingError::file_not_found("File not found"));
   }
@@ -167,9 +152,7 @@ fn convert_pdf_file_inner(
   let converted = extract_pdf_markdown(source)?;
   let bytes = converted.markdown.as_bytes();
 
-  let output_path = export::resolve_output_path(output_dir, source, "md", None)?;
-
-  write_new_output(&output_path, bytes)?;
+  let output_path = export::write_output(output_dir, source, "md", None, bytes)?;
 
   let warnings = if !converted.ocr_pages.is_empty() {
     let pages_str = converted
@@ -192,36 +175,6 @@ fn convert_pdf_file_inner(
     bytes.len() as u64,
     warnings,
   ))
-}
-
-fn write_new_output(output_path: &Path, bytes: &[u8]) -> Result<(), ProcessingError> {
-  let mut file = std::fs::OpenOptions::new()
-    .write(true)
-    .create_new(true)
-    .open(output_path)
-    .map_err(|error| map_write_error(output_path, error))?;
-
-  if let Err(error) = file.write_all(bytes) {
-    drop(file);
-    let _ = std::fs::remove_file(output_path);
-    return Err(map_write_error(output_path, error));
-  }
-
-  Ok(())
-}
-
-fn map_write_error(output_path: &Path, error: std::io::Error) -> ProcessingError {
-  if error.kind() == std::io::ErrorKind::PermissionDenied {
-    ProcessingError::permission_denied(format!(
-      "Permission denied writing '{}': {error}",
-      output_path.display()
-    ))
-  } else {
-    ProcessingError::write_failed(format!(
-      "Could not write output file '{}': {error}",
-      output_path.display()
-    ))
-  }
 }
 
 fn map_parser_error(error: pdf_inspector::PdfError) -> ProcessingError {

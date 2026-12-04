@@ -9,7 +9,6 @@ describe('BatchProgress', () => {
       <BatchProgress
         completedFiles={1}
         totalFiles={3}
-        progress={47}
         currentFile="clip.mp4"
         currentFilePercent={38.5}
         cancelRequested={false}
@@ -19,7 +18,7 @@ describe('BatchProgress', () => {
 
     expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true')
     expect(screen.getByText('Processing 2 of 3')).toBeInTheDocument()
-    expect(screen.getByText('47%')).toBeInTheDocument()
+    expect(screen.getByText('46%')).toBeInTheDocument()
     expect(screen.getByText('clip.mp4 · 39%')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onCancel).toHaveBeenCalledOnce()
@@ -30,7 +29,6 @@ describe('BatchProgress', () => {
       <BatchProgress
         completedFiles={0}
         totalFiles={1}
-        progress={0}
         cancelRequested
         onCancel={vi.fn()}
       />

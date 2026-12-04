@@ -4,7 +4,6 @@ import { XIcon } from '../ui/icons'
 export function BatchProgress({
   completedFiles,
   totalFiles,
-  progress,
   cancelRequested,
   onCancel,
   currentFile,
@@ -12,12 +11,15 @@ export function BatchProgress({
 }: {
   completedFiles: number
   totalFiles: number
-  progress: number
   cancelRequested: boolean
   onCancel: () => void
   currentFile?: string
   currentFilePercent?: number
 }) {
+  const progress = totalFiles > 0
+    ? Math.round(((completedFiles + (currentFilePercent ?? 0) / 100) / totalFiles) * 100)
+    : 0
+
   return (
     <div className="mb-3.5" role="status" aria-live="polite" aria-busy="true">
       <div className="flex items-center justify-between mb-2">

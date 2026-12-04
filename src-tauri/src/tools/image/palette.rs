@@ -387,25 +387,13 @@ pub fn export(
     }
   };
 
-  let output_path = export::resolve_output_path(
+  let output_path = export::write_output(
     output_dir,
     source_path,
     format.extension(),
     Some("-palette"),
+    &bytes,
   )?;
-  std::fs::write(&output_path, &bytes).map_err(|error| {
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-      ProcessingError::permission_denied(format!(
-        "Permission denied writing '{}': {error}",
-        output_path.display()
-      ))
-    } else {
-      ProcessingError::write_failed(format!(
-        "Could not write output file '{}': {error}",
-        output_path.display()
-      ))
-    }
-  })?;
 
   Ok(ExportColorPaletteResult {
     output_path: output_path.to_string_lossy().into_owned(),

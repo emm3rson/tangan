@@ -20,6 +20,7 @@ pub const EVENT_PROGRESS: &str = "video-progress";
 
 const STDERR_TAIL_LINES: usize = 10;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+#[cfg(test)]
 const PARTIAL_EXTENSION_HINT: &str = "part-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +30,6 @@ enum JobState {
 }
 
 static JOBS: OnceLock<Mutex<HashMap<String, JobState>>> = OnceLock::new();
-static PARTIAL_COUNTER: AtomicU32 = AtomicU32::new(0);
 
 fn jobs() -> &'static Mutex<HashMap<String, JobState>> {
   JOBS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -151,7 +151,11 @@ impl BatchEmitter {
 }
 
 enum EncodeOutcome {
-  Success { warnings: Option<Vec<FileWarning>> },
+  Success {
+    output_path: PathBuf,
+    output_size: u64,
+    warnings: Option<Vec<FileWarning>>,
+  },
   Failed(ProcessingError),
   Canceled,
 }
@@ -215,26 +219,6 @@ where
       }
     };
 
-    let extension = request.output_format.extension();
-    let final_path = match export::resolve_output_path(output_dir, file, extension, None) {
-      Ok(path) => path,
-      Err(error) => {
-        items.push(FileResult {
-          source_path,
-          output_path: None,
-          success: false,
-          original_size,
-          output_size: None,
-          error: Some(error.into_dto()),
-          warnings: None,
-        });
-        emitter.completed.store(index as u32 + 1, Ordering::Relaxed);
-        emitter.finish_file();
-        continue;
-      }
-    };
-    let partial_path = resolve_partial_path(output_dir, &final_path, extension);
-
     let file_name = file
       .file_name()
       .map(|name| name.to_string_lossy().into_owned())
@@ -242,25 +226,18 @@ where
     emitter.completed.store(index as u32, Ordering::Relaxed);
     emitter.start_file(&file_name);
 
-    let outcome = encode_file(
-      binaries,
-      request,
-      &source_probe,
-      file,
-      &partial_path,
-      &final_path,
-      &emitter,
-    );
+    let outcome = encode_file(binaries, request, &source_probe, file, output_dir, &emitter);
 
     let mut was_canceled = false;
     match outcome {
-      EncodeOutcome::Success { warnings } => {
-        let output_size = std::fs::metadata(&final_path)
-          .map(|meta| meta.len())
-          .unwrap_or(0);
+      EncodeOutcome::Success {
+        output_path,
+        output_size,
+        warnings,
+      } => {
         items.push(FileResult {
           source_path,
-          output_path: Some(final_path.to_string_lossy().into_owned()),
+          output_path: Some(output_path.to_string_lossy().into_owned()),
           success: true,
           original_size,
           output_size: Some(output_size),
@@ -325,10 +302,15 @@ fn encode_file(
   request: &ProcessVideosRequest,
   source_probe: &ProbedVideo,
   input: &Path,
-  partial: &Path,
-  final_path: &Path,
+  output_dir: &Path,
   emitter: &Arc<BatchEmitter>,
 ) -> EncodeOutcome {
+  let extension = request.output_format.extension();
+  let staged = match export::stage_output(output_dir, extension) {
+    Ok(staged) => staged,
+    Err(error) => return EncodeOutcome::Failed(error),
+  };
+  let partial = staged.as_ref();
   let ffmpeg_args = args::build_ffmpeg_args(
     (request.output_format, request.quality, request.resolution),
     source_probe,
@@ -418,25 +400,21 @@ fn encode_file(
   let _ = stdout_handle.join();
   let _ = stderr_handle.join();
 
-  if canceled {
-    let _ = std::fs::remove_file(partial);
+  if canceled || is_cancel_requested(&request.job_id) {
     return EncodeOutcome::Canceled;
   }
 
   if let Some(error) = status_error {
-    let _ = std::fs::remove_file(partial);
     return EncodeOutcome::Failed(ProcessingError::encode_failed(format!(
       "Could not read FFmpeg status: {error}"
     )));
   }
 
   let Some(status) = exit_status else {
-    let _ = std::fs::remove_file(partial);
     return EncodeOutcome::Failed(ProcessingError::encode_failed("FFmpeg exited unexpectedly"));
   };
 
   if !status.success() {
-    let _ = std::fs::remove_file(partial);
     let code = status
       .code()
       .map(|code| code.to_string())
@@ -454,8 +432,11 @@ fn encode_file(
     .unwrap_or(0);
   let output_valid = output_size > 0 && probe::run_probe(&binaries.ffprobe, partial).is_ok();
 
+  if is_cancel_requested(&request.job_id) {
+    return EncodeOutcome::Canceled;
+  }
+
   if !output_valid {
-    let _ = std::fs::remove_file(partial);
     let mut message = "FFmpeg produced invalid output".to_string();
     let tail = stderr_tail_message(&stderr_tail);
     if !tail.is_empty() {
@@ -464,32 +445,15 @@ fn encode_file(
     return EncodeOutcome::Failed(ProcessingError::encode_failed(message));
   }
 
-  if let Err(error) = std::fs::rename(partial, final_path) {
-    let _ = std::fs::remove_file(partial);
-    return EncodeOutcome::Failed(ProcessingError::write_failed(format!(
-      "Could not finalize output '{}': {error}",
-      final_path.display()
-    )));
-  }
+  let output_path = match export::commit_output(staged, output_dir, input, extension, None) {
+    Ok(path) => path,
+    Err(error) => return EncodeOutcome::Failed(error),
+  };
 
   EncodeOutcome::Success {
+    output_path,
+    output_size,
     warnings: omitted_stream_warnings(source_probe),
-  }
-}
-
-/// Resolves a unique `{final_stem}.part-{n}.{ext}` path in the output
-/// directory, retaining the target extension so inspection and renaming work.
-fn resolve_partial_path(output_dir: &Path, final_path: &Path, extension: &str) -> PathBuf {
-  let stem = final_path
-    .file_stem()
-    .map(|stem| stem.to_string_lossy().into_owned())
-    .unwrap_or_else(|| "output".into());
-  loop {
-    let n = PARTIAL_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
-    let candidate = output_dir.join(format!("{stem}.{PARTIAL_EXTENSION_HINT}{n}.{extension}"));
-    if !candidate.exists() {
-      return candidate;
-    }
   }
 }
 
@@ -717,21 +681,6 @@ mod tests {
   fn trims_whitespace_around_progress_lines() {
     let sample = parse_progress_line("  out_time_us=1000  \n").unwrap();
     assert_eq!(sample.out_time_secs, Some(0.001));
-  }
-
-  // --- partial path resolution ---
-
-  #[test]
-  fn partial_paths_are_unique_and_keep_target_extension() {
-    let dir = temp_dir();
-    let final_path = dir.join("clip.mp4");
-    let first = resolve_partial_path(&dir, &final_path, "mp4");
-    assert!(first.to_string_lossy().contains(".part-"));
-    assert_eq!(first.extension().and_then(|ext| ext.to_str()), Some("mp4"));
-    std::fs::write(&first, b"occupy").unwrap();
-    let second = resolve_partial_path(&dir, &final_path, "mp4");
-    assert_ne!(first, second);
-    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   // --- real FFmpeg tests (gated on staged binaries) ---
@@ -1469,7 +1418,7 @@ mod tests {
       }
       std::thread::sleep(Duration::from_millis(100));
     }
-    partial_name.expect("fake ffmpeg should create a partial file");
+    partial_name.expect("the job should stage a partial file");
     assert!(cancel_job(&job_id), "job must be registered while running");
 
     let result = handle.join().unwrap().unwrap();

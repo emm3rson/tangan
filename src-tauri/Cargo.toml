@@ -1,9 +1,10 @@
 [package]
 name = "tangan"
-version = "0.6.0"
+version = "0.6.1"
 description = "Tangan local-first desktop utilities"
 authors = ["Emmerson Mena"]
 edition = "2021"
+rust-version = "1.97"
 license = "MIT"
 
 [lib]
@@ -26,14 +27,14 @@ libwebp-sys2 = "0.2"
 oxipng = { version = "10", default-features = false }
 rayon = "1"
 thiserror = "2"
-pdf-inspector = "=1.14.2"
-resvg = "0.48"
+pdf-inspector = { version = "1.27.2", default-features = false }
+resvg = "0.50"
 fontdb = "0.24"
 kmeans_colors = { version = "0.7", default-features = false, features = ["palette_color"] }
 palette = "0.7"
 base64 = "0.22"
-vtracer = "=0.6.5"
-visioncortex = "=0.8.10"
+vtracer = "1"
+tempfile = "3"
 
 [dev-dependencies]
-lopdf = "0.42"
+lopdf = "0.45"

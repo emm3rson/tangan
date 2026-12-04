@@ -82,6 +82,9 @@ pub fn run_probe(ffprobe: &Path, path: &Path) -> Result<ProbedVideo, ProcessingE
       "json",
       "-show_format",
       "-show_streams",
+      "-protocol_whitelist",
+      "file",
+      "-i",
     ])
     .arg(path)
     .stdin(Stdio::null())

@@ -112,9 +112,6 @@ pub fn generate(
   on_progress: impl Fn(u32, u32, &str),
 ) -> Result<(PathBuf, BatchResult), ProcessingError> {
   export::ensure_output_dir(output_dir)?;
-  let pack_dir = export::resolve_output_dir(&output_dir.join(PACK_FOLDER_NAME))?;
-  export::create_output_dir(&pack_dir)?;
-
   let is_svg = source_path
     .extension()
     .and_then(|ext| ext.to_str())
@@ -135,6 +132,7 @@ pub fn generate(
     PackSource::Raster(img)
   };
 
+  let pack_dir = export::create_pack_dir(output_dir, PACK_FOLDER_NAME)?;
   let total = asset_ids.len() as u32;
   let mut items = Vec::with_capacity(asset_ids.len());
   for (index, asset_id) in asset_ids.iter().enumerate() {
@@ -204,19 +202,7 @@ fn generate_asset_inner(
   };
 
   let output_path = output_dir.join(&preset.filename);
-  std::fs::write(&output_path, &bytes).map_err(|error| {
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-      ProcessingError::permission_denied(format!(
-        "Permission denied writing '{}': {error}",
-        output_path.display()
-      ))
-    } else {
-      ProcessingError::write_failed(format!(
-        "Could not write output file '{}': {error}",
-        output_path.display()
-      ))
-    }
-  })?;
+  export::write_pack_asset(&output_path, &bytes)?;
 
   Ok((
     output_path.to_string_lossy().into_owned(),
@@ -359,6 +345,7 @@ mod tests {
     let ids = vec!["icon-192".to_string()];
     let err = generate(&source, &dir, &ids, noop_progress).unwrap_err();
     assert!(matches!(err, ProcessingError::InvalidDimensions { .. }));
+    assert!(!dir.join("web-pack").exists());
     std::fs::remove_dir_all(&dir).unwrap();
   }
 

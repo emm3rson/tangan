@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useState, type ReactNode } from 'react'
 import type { InputFile, ResizeOptions } from '@/services/tauri'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { Button, Segmented, cx } from './ui'
@@ -76,29 +76,37 @@ export function DropZone({
   label?: string
 }) {
   const [over, setOver] = useState(false)
-  const onAddRef = useRef(onAdd)
-  useEffect(() => {
-    onAddRef.current = onAdd
-  })
+  const addDroppedPaths = useEffectEvent((paths: string[]) => onAdd(paths))
 
   useEffect(() => {
-    let unlisten: Promise<() => void> | undefined
+    let active = true
+    let unlisten: (() => void) | undefined
     try {
-      unlisten = getCurrentWebview().onDragDropEvent((event) => {
-        if (event.payload.type === 'enter' || event.payload.type === 'over') {
-          setOver(true)
-        } else if (event.payload.type === 'leave') {
-          setOver(false)
-        } else if (event.payload.type === 'drop') {
-          setOver(false)
-          onAddRef.current(event.payload.paths)
-        }
-      })
+      void getCurrentWebview()
+        .onDragDropEvent((event) => {
+          if (!active) return
+          if (event.payload.type === 'enter' || event.payload.type === 'over') {
+            setOver(true)
+          } else if (event.payload.type === 'leave') {
+            setOver(false)
+          } else if (event.payload.type === 'drop') {
+            setOver(false)
+            addDroppedPaths(event.payload.paths)
+          }
+        })
+        .then((stop) => {
+          if (active) unlisten = stop
+          else stop()
+        })
+        .catch(() => {
+          // Keep the file picker usable when native drag and drop is unavailable.
+        })
     } catch {
       return
     }
     return () => {
-      if (unlisten) void unlisten.then((fn) => fn())
+      active = false
+      unlisten?.()
     }
   }, [])
 
@@ -108,7 +116,10 @@ export function DropZone({
         tabIndex={0}
         role="button"
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') onAdd()
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            if (!e.repeat) onAdd()
+          }
         }}
         onClick={() => onAdd()}
         className={cx(
@@ -183,6 +194,8 @@ export function FileRow({
           <img
             src={assetUrl}
             alt={file.name}
+            loading="lazy"
+            decoding="async"
             className="h-full w-full object-cover select-none"
             onError={() => setLoadError(true)}
           />

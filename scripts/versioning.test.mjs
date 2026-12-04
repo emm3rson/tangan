@@ -128,3 +128,41 @@ test('a lockfile failure stops release work and restores version files', (t) => 
     )
   })
 })
+
+test('packaging reports only a fresh installer for the current version', (t) => {
+  const directory = fixture(t)
+  const { productName, version } = readJson(
+    join(directory, 'src-tauri', 'tauri.conf.json')
+  )
+  const bundle = join('src-tauri', 'target', 'release', 'bundle', 'nsis')
+  const installer = join(bundle, `${productName}_${version}_x64-setup.exe`)
+  mkdirSync(join(directory, bundle), { recursive: true })
+  writeFileSync(join(directory, bundle, 'Tangan_0.0.0_x64-setup.exe'), 'old')
+
+  function build(mockBuild) {
+    return spawnSync(
+      'pwsh',
+      [
+        '-NoProfile',
+        '-Command',
+        `function npm { ${mockBuild}; $global:LASTEXITCODE = 0 }
+         & ./scripts/build-and-install.ps1 -SkipChecks -NoInstall
+         exit $LASTEXITCODE`
+      ],
+      { cwd: directory, encoding: 'utf8', timeout: 30_000, windowsHide: true }
+    )
+  }
+
+  const missing = build('')
+  assert.notEqual(missing.status, 0)
+  assert.match(missing.stderr, /Expected NSIS installer was not produced/)
+
+  writeFileSync(join(directory, installer), 'stale')
+  const stale = build('')
+  assert.notEqual(stale.status, 0)
+  assert.match(stale.stderr, /Expected NSIS installer was not rebuilt/)
+
+  const fresh = build(`Set-Content -LiteralPath '${installer}' 'new build'`)
+  assert.equal(fresh.status, 0, fresh.error?.message ?? fresh.stdout + fresh.stderr)
+  assert.ok(fresh.stdout.includes(`${productName}_${version}_x64-setup.exe`), fresh.stdout)
+})

@@ -59,7 +59,7 @@ export function TraceToSvg() {
   const [preview, setPreview] = useState<{
     sourcePath: string
     settingsKey: string
-    svg: string
+    src: string
     width: number
     height: number
   }>()
@@ -72,8 +72,7 @@ export function TraceToSvg() {
   const previewInFlightRef = useRef(false)
   const intakeGenerationRef = useRef(0)
   const exportInFlightRef = useRef(false)
-  const phaseRef = useRef<Phase>(phase)
-  phaseRef.current = phase
+  const phaseRef = useRef<Phase>('empty')
   const [resultDestination, setResultDestination] = useState('')
 
   const updatePhase = (next: Phase) => {
@@ -212,7 +211,9 @@ export function TraceToSvg() {
       setPreview({
         sourcePath: source.path,
         settingsKey: settingsKey(settings),
-        ...next,
+        src: svgDataUrl(next.svg),
+        width: next.width,
+        height: next.height,
       })
     } catch (cause) {
       if (requestId === previewRequestRef.current)
@@ -464,7 +465,7 @@ export function TraceToSvg() {
               >
                 {activePreview ? (
                   <img
-                    src={svgDataUrl(activePreview.svg)}
+                    src={activePreview.src}
                     alt={`Generated SVG preview of ${selectedFile.name}`}
                     className="max-h-full max-w-full object-contain"
                   />

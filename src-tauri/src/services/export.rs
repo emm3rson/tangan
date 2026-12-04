@@ -1,9 +1,10 @@
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+use tempfile::{Builder, NamedTempFile, TempPath};
 
 use crate::errors::ProcessingError;
 
-/// Fails with `OutputUnavailable` when `dir` does not exist or is not a
-/// directory, so a missing/moved destination is reported before any work runs.
 pub fn ensure_output_dir(dir: &Path) -> Result<(), ProcessingError> {
   if !dir.is_dir() {
     return Err(ProcessingError::output_unavailable(format!(
@@ -14,225 +15,229 @@ pub fn ensure_output_dir(dir: &Path) -> Result<(), ProcessingError> {
   Ok(())
 }
 
-/// Resolves the output path for a converted file.
-///
-/// Naming: source stem + optional suffix + new extension
-/// (`photo.png` → `photo.webp`, or `photo.jpg` → `photo-compressed.jpg`).
-/// Collision rule: always auto-rename incrementally (`photo-2.webp`,
-/// `photo-3.webp`, ...). The source path itself always counts as a collision,
-/// so a conversion can never resolve to (and thus overwrite) the source file.
-pub fn resolve_output_path(
-  output_dir: &Path,
-  source_path: &Path,
+/// Reserves an extension-bearing output path and closes the file handle so a
+/// native engine can open it. Dropping the path cleans up uncommitted output.
+pub fn stage_output(dir: &Path, ext: &str) -> Result<TempPath, ProcessingError> {
+  create_staged_file(dir, ext).map(NamedTempFile::into_temp_path)
+}
+
+fn create_staged_file(dir: &Path, ext: &str) -> Result<NamedTempFile, ProcessingError> {
+  Builder::new()
+    .prefix(".tangan.part-")
+    .suffix(&format!(".{ext}"))
+    .tempfile_in(dir)
+    .map_err(|error| map_write_error(dir, error))
+}
+
+pub fn write_output(
+  dir: &Path,
+  source: &Path,
+  ext: &str,
+  suffix: Option<&str>,
+  bytes: &[u8],
+) -> Result<PathBuf, ProcessingError> {
+  let mut staged = create_staged_file(dir, ext)?;
+  staged
+    .write_all(bytes)
+    .map_err(|error| map_write_error(staged.path(), error))?;
+  commit_output(staged.into_temp_path(), dir, source, ext, suffix)
+}
+
+/// Commits the completed output under its first available name. If another
+/// export claims that name concurrently, retry with the next numbered suffix.
+pub fn commit_output(
+  mut staged: TempPath,
+  dir: &Path,
+  source: &Path,
   ext: &str,
   suffix: Option<&str>,
 ) -> Result<PathBuf, ProcessingError> {
-  let stem = source_path
+  let stem = source
     .file_stem()
     .ok_or_else(|| {
       ProcessingError::processing_failed(format!(
         "Could not determine file name for {}",
-        source_path.display()
+        source.display()
       ))
     })?
-    .to_string_lossy()
-    .into_owned();
+    .to_string_lossy();
+  let stem = format!("{stem}{}", suffix.unwrap_or(""));
 
-  let mut n: u32 = 0;
-  loop {
-    let name = if n == 0 {
-      format!("{stem}{}.{ext}", suffix.unwrap_or(""))
+  for index in 1.. {
+    let name = if index == 1 {
+      format!("{stem}.{ext}")
     } else {
-      format!("{stem}{}-{}.{ext}", suffix.unwrap_or(""), n + 1)
+      format!("{stem}-{index}.{ext}")
     };
-    let candidate = output_dir.join(name);
-    if candidate != source_path && !candidate.exists() {
-      return Ok(candidate);
+    let candidate = dir.join(name);
+    if candidate == source || candidate.symlink_metadata().is_ok() {
+      continue;
     }
-    n += 1;
+    match staged.persist_noclobber(&candidate) {
+      Ok(()) => return Ok(candidate),
+      Err(error)
+        if error.error.kind() == io::ErrorKind::AlreadyExists
+          || candidate.symlink_metadata().is_ok() =>
+      {
+        staged = error.path;
+      }
+      Err(error) => return Err(map_write_error(&candidate, error.error)),
+    }
   }
+  unreachable!("output suffixes are sequential")
 }
 
-/// Creates the output directory (and any missing parents) for generated
-/// pack outputs, e.g. the Logo Pack's `web-pack` folder.
-pub fn create_output_dir(dir: &Path) -> Result<(), ProcessingError> {
-  std::fs::create_dir_all(dir).map_err(|error| {
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-      ProcessingError::permission_denied(format!(
-        "Permission denied creating directory '{}': {error}",
-        dir.display()
-      ))
-    } else {
-      ProcessingError::output_unavailable(format!(
-        "Could not create directory '{}': {error}",
-        dir.display()
-      ))
-    }
-  })
+/// Writes a fixed-name asset inside a freshly created pack directory.
+pub fn write_pack_asset(path: &Path, bytes: &[u8]) -> Result<(), ProcessingError> {
+  let mut file = std::fs::OpenOptions::new()
+    .write(true)
+    .create_new(true)
+    .open(path)
+    .map_err(|error| map_write_error(path, error))?;
+  if let Err(error) = file.write_all(bytes) {
+    drop(file);
+    let _ = std::fs::remove_file(path);
+    return Err(map_write_error(path, error));
+  }
+  Ok(())
 }
 
-/// Resolves a fresh directory path for generated pack outputs.
-///
-/// Naming follows the same collision rule as files: the first free candidate
-/// of `web-pack`, `web-pack-2`, `web-pack-3`, ... is returned. Nothing is
-/// created here; callers create the resolved directory.
-pub fn resolve_output_dir(base: &Path) -> Result<PathBuf, ProcessingError> {
-  let name = base.file_name().ok_or_else(|| {
-    ProcessingError::processing_failed(format!(
-      "Could not determine folder name for {}",
-      base.display()
+fn map_write_error(path: &Path, error: io::Error) -> ProcessingError {
+  if error.kind() == io::ErrorKind::PermissionDenied {
+    ProcessingError::permission_denied(format!(
+      "Permission denied writing '{}': {error}",
+      path.display()
     ))
-  })?;
-
-  let mut n: u32 = 0;
-  loop {
-    let candidate = if n == 0 {
-      base.to_path_buf()
-    } else {
-      base.with_file_name(format!("{}-{}", name.to_string_lossy(), n + 1))
-    };
-    if !candidate.exists() {
-      return Ok(candidate);
-    }
-    n += 1;
+  } else {
+    ProcessingError::write_failed(format!(
+      "Could not write output file '{}': {error}",
+      path.display()
+    ))
   }
+}
+
+/// Creates a fresh numbered pack directory under an existing export folder.
+pub fn create_pack_dir(dir: &Path, name: &str) -> Result<PathBuf, ProcessingError> {
+  for index in 1.. {
+    let path = if index == 1 {
+      dir.join(name)
+    } else {
+      dir.join(format!("{name}-{index}"))
+    };
+    match std::fs::create_dir(&path) {
+      Ok(()) => return Ok(path),
+      Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+      Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+        return Err(ProcessingError::permission_denied(format!(
+          "Permission denied creating directory '{}': {error}",
+          path.display()
+        )));
+      }
+      Err(error) => {
+        return Err(ProcessingError::output_unavailable(format!(
+          "Could not create directory '{}': {error}",
+          path.display()
+        )));
+      }
+    }
+  }
+  unreachable!("pack suffixes are sequential")
 }
 
 #[cfg(test)]
 mod tests {
-  use std::path::{Path, PathBuf};
-  use std::sync::atomic::{AtomicU32, Ordering};
+  use std::path::Path;
+  use std::sync::Barrier;
 
-  use crate::errors::ProcessingError;
-
-  use super::{create_output_dir, ensure_output_dir, resolve_output_dir, resolve_output_path};
-
-  static COUNTER: AtomicU32 = AtomicU32::new(0);
-
-  fn temp_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-      "tangan-export-test-{}-{}",
-      std::process::id(),
-      COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-  }
+  use super::*;
 
   #[test]
-  fn ensure_output_dir_rejects_missing_path() {
-    let dir = temp_dir();
-    let missing = dir.join("does-not-exist");
-    let err = ensure_output_dir(&missing).unwrap_err();
-    assert!(matches!(err, ProcessingError::OutputUnavailable { .. }));
-    std::fs::remove_dir_all(&dir).unwrap();
-  }
-
-  #[test]
-  fn ensure_output_dir_rejects_regular_file() {
-    let dir = temp_dir();
-    let file = dir.join("photo.png");
+  fn ensure_output_dir_rejects_missing_paths_and_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("does-not-exist");
+    let file = dir.path().join("photo.png");
     std::fs::write(&file, b"x").unwrap();
-    let err = ensure_output_dir(&file).unwrap_err();
-    assert!(matches!(err, ProcessingError::OutputUnavailable { .. }));
-    std::fs::remove_dir_all(&dir).unwrap();
+
+    for path in [&missing, &file] {
+      let err = ensure_output_dir(path).unwrap_err();
+      assert!(matches!(err, ProcessingError::OutputUnavailable { .. }));
+    }
   }
 
   #[test]
   fn same_dir_same_extension_never_overwrites_source() {
-    let dir = temp_dir();
-    let source = dir.join("photo.png");
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("photo.png");
     std::fs::write(&source, b"original").unwrap();
-    let out = resolve_output_path(&dir, &source, "png", None).unwrap();
-    assert_ne!(out, source);
-    assert_eq!(out.file_name().unwrap().to_string_lossy(), "photo-2.png");
-    assert_eq!(std::fs::read_to_string(&source).unwrap(), "original");
-    std::fs::remove_dir_all(&dir).unwrap();
+    let output = write_output(dir.path(), &source, "png", None, b"converted").unwrap();
+
+    assert_eq!(output, dir.path().join("photo-2.png"));
+    assert_eq!(std::fs::read(&source).unwrap(), b"original");
+    assert_eq!(std::fs::read(output).unwrap(), b"converted");
   }
 
   #[test]
-  fn fresh_output_uses_plain_name() {
-    let dir = temp_dir();
-    let source = Path::new("C:/photos/photo.png");
-    let out = resolve_output_path(&dir, source, "webp", None).unwrap();
-    assert_eq!(out.file_name().unwrap().to_string_lossy(), "photo.webp");
-    std::fs::remove_dir_all(&dir).unwrap();
-  }
+  fn concurrent_same_stem_outputs_keep_each_files_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let output_dir = dir.path();
+    let existing = output_dir.join("photo-compressed.jpg");
+    std::fs::write(&existing, b"existing").unwrap();
+    let first = stage_output(output_dir, "jpg").unwrap();
+    let second = stage_output(output_dir, "jpg").unwrap();
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::write(&second, b"other").unwrap();
+    let barrier = Barrier::new(2);
 
-  #[test]
-  fn collision_renames_incrementally() {
-    let dir = temp_dir();
-    std::fs::write(dir.join("photo.webp"), b"x").unwrap();
-    std::fs::write(dir.join("photo-2.webp"), b"x").unwrap();
-    let source = Path::new("C:/photos/photo.png");
-    let out = resolve_output_path(&dir, source, "webp", None).unwrap();
-    assert_eq!(out.file_name().unwrap().to_string_lossy(), "photo-3.webp");
-    std::fs::remove_dir_all(&dir).unwrap();
-  }
-
-  #[test]
-  fn source_path_is_never_overwritten() {
-    let dir = temp_dir();
-    std::fs::write(dir.join("photo.png"), b"original").unwrap();
-    let source = dir.join("photo.png");
-    let out = resolve_output_path(&dir, &source, "png", None).unwrap();
-    assert_ne!(out, source);
-    assert_eq!(out.file_name().unwrap().to_string_lossy(), "photo-2.png");
-    assert_eq!(std::fs::read_to_string(&source).unwrap(), "original");
-    std::fs::remove_dir_all(&dir).unwrap();
-  }
-
-  #[test]
-  fn jpeg_uses_jpg_extension() {
-    let dir = temp_dir();
-    let source = Path::new("C:/photos/photo.jpeg");
-    let out = resolve_output_path(&dir, source, "jpg", None).unwrap();
-    assert_eq!(out.file_name().unwrap().to_string_lossy(), "photo.jpg");
-    std::fs::remove_dir_all(&dir).unwrap();
-  }
-
-  #[test]
-  fn suffix_names_output_and_renames_on_collision() {
-    let dir = temp_dir();
-    let source = Path::new("C:/photos/photo.jpg");
-    let out = resolve_output_path(&dir, source, "jpg", Some("-compressed")).unwrap();
+    let commit = |staged| {
+      barrier.wait();
+      commit_output(
+        staged,
+        output_dir,
+        Path::new("photo.jpeg"),
+        "jpg",
+        Some("-compressed"),
+      )
+      .unwrap()
+    };
+    let output = std::thread::scope(|scope| {
+      let first = scope.spawn(|| commit(first));
+      let second = scope.spawn(|| commit(second));
+      [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(std::fs::read(&output[0]).unwrap(), b"first");
+    assert_eq!(std::fs::read(&output[1]).unwrap(), b"other");
+    let mut sorted = output;
+    sorted.sort();
     assert_eq!(
-      out.file_name().unwrap().to_string_lossy(),
-      "photo-compressed.jpg"
+      sorted,
+      ["photo-compressed-2.jpg", "photo-compressed-3.jpg"].map(|name| output_dir.join(name))
     );
-    std::fs::write(&out, b"x").unwrap();
-    let second = resolve_output_path(&dir, source, "jpg", Some("-compressed")).unwrap();
-    assert_eq!(
-      second.file_name().unwrap().to_string_lossy(),
-      "photo-compressed-2.jpg"
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(std::fs::read(existing).unwrap(), b"existing");
+    assert_eq!(std::fs::read_dir(output_dir).unwrap().count(), 3);
   }
 
   #[test]
-  fn create_output_dir_creates_missing_nested_path() {
-    let dir = temp_dir();
-    let nested = dir.join("a").join("b").join("web-pack");
-    create_output_dir(&nested).unwrap();
-    assert!(nested.is_dir());
-    std::fs::remove_dir_all(&dir).unwrap();
+  fn uncommitted_staged_outputs_are_removed_on_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = stage_output(dir.path(), "mp4").unwrap();
+    let second = stage_output(dir.path(), "mp4").unwrap();
+
+    assert_ne!(first.as_os_str(), second.as_os_str());
+    assert_eq!(first.extension().unwrap(), "mp4");
+    assert!(first.is_file());
+    drop(first);
+    drop(second);
+
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
   }
 
   #[test]
-  fn resolve_output_dir_prefers_plain_then_numbered() {
-    let dir = temp_dir();
-    let base = dir.join("web-pack");
-
-    let first = resolve_output_dir(&base).unwrap();
-    assert_eq!(first.file_name().unwrap().to_string_lossy(), "web-pack");
-    std::fs::create_dir_all(&first).unwrap();
-
-    let second = resolve_output_dir(&base).unwrap();
-    assert_eq!(second.file_name().unwrap().to_string_lossy(), "web-pack-2");
-    std::fs::create_dir_all(&second).unwrap();
-
-    let third = resolve_output_dir(&base).unwrap();
-    assert_eq!(third.file_name().unwrap().to_string_lossy(), "web-pack-3");
-    std::fs::remove_dir_all(&dir).unwrap();
+  fn pack_directories_skip_existing_files_and_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("web-pack"), b"existing").unwrap();
+    let first = create_pack_dir(dir.path(), "web-pack").unwrap();
+    let second = create_pack_dir(dir.path(), "web-pack").unwrap();
+    assert_eq!(first, dir.path().join("web-pack-2"));
+    assert_eq!(second, dir.path().join("web-pack-3"));
   }
 }

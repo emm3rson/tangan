@@ -91,20 +91,7 @@ fn convert_file_inner(
     bytes
   };
 
-  let output_path = export::resolve_output_path(output_dir, source, format.extension(), None)?;
-  std::fs::write(&output_path, &bytes).map_err(|error| {
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-      ProcessingError::permission_denied(format!(
-        "Permission denied writing '{}': {error}",
-        output_path.display()
-      ))
-    } else {
-      ProcessingError::write_failed(format!(
-        "Could not write output file '{}': {error}",
-        output_path.display()
-      ))
-    }
-  })?;
+  let output_path = export::write_output(output_dir, source, format.extension(), None, &bytes)?;
 
   Ok((
     output_path.to_string_lossy().into_owned(),

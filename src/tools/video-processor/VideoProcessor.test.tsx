@@ -202,7 +202,7 @@ describe('VideoProcessor', () => {
         jobId: 'job-1',
         completedFiles: 0,
         totalFiles: 2,
-        currentFile: 'C:\\vid\\a.mp4',
+        currentFile: 'a.mp4',
         currentFilePercent: 40,
       })
       return new Promise<VideoBatchResult>((resolve) => {
@@ -218,6 +218,7 @@ describe('VideoProcessor', () => {
 
     expect(await screen.findByText('Processing 1 of 2')).toBeInTheDocument()
     expect(screen.getByText('20%')).toBeInTheDocument()
+    expect(screen.getByText('a.mp4 · 40%')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /cancel/i })).toBeInTheDocument()
 
     resolveProcess(

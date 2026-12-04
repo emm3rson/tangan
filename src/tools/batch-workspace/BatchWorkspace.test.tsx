@@ -43,10 +43,11 @@ describe('BatchWorkspace (convert)', () => {
 
   it('shows progress while converting and the completion summary after', async () => {
     const user = userEvent.setup()
-    mockTauri.pickFiles.mockResolvedValue(['C:\\a.png', 'C:\\b.png'])
+    mockTauri.pickFiles.mockResolvedValue(['C:\\a.png', 'C:\\b.png', invalidFile.path])
     mockTauri.inspectFiles.mockResolvedValue([
       validFile('C:\\a.png', 'a.png'),
       validFile('C:\\b.png', 'b.png'),
+      invalidFile,
     ])
     let resolveConvert!: (result: BatchResult) => void
     mockTauri.convertImages.mockImplementation((_request, onProgress) => {
@@ -56,9 +57,14 @@ describe('BatchWorkspace (convert)', () => {
     renderWithProviders(<BatchWorkspace mode="convert" />)
 
     await user.click(screen.getByText('Drop images here'))
-    await user.click(screen.getByRole('button', { name: /export 2 files/i }))
+    await user.click(screen.getByRole('button', { name: /export 3 files/i }))
 
-    expect(await screen.findByText(/Processing \d+ of 2/)).toBeInTheDocument()
+    expect(await screen.findByText('Processing 2 of 2')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'PNG' }))
+    mockTauri.pickFolder.mockResolvedValue('C:\\next')
+    await user.click(screen.getByRole('button', { name: 'Change' }))
+    await screen.findByText('C:\\next')
 
     resolveConvert({
       total: 2, succeeded: 2, failed: 0,
@@ -68,6 +74,9 @@ describe('BatchWorkspace (convert)', () => {
       ],
     })
     expect(await screen.findByText('2 files converted to WEBP')).toBeInTheDocument()
+    expect(screen.getByText('C:\\out')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Open destination folder' }))
+    expect(mockTauri.openFolder).toHaveBeenCalledWith('C:\\out')
   })
 
   it('reports partial failures in the completion summary', async () => {

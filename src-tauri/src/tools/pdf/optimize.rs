@@ -19,7 +19,6 @@ pub const EVENT_PROGRESS: &str = "pdf-optimize-progress";
 
 const STDERR_TAIL_LINES: usize = 10;
 const POLL_INTERVAL: Duration = Duration::from_millis(80);
-const PARTIAL_HINT: &str = "part-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JobState {
@@ -28,7 +27,6 @@ enum JobState {
 }
 
 static JOBS: OnceLock<Mutex<HashMap<String, JobState>>> = OnceLock::new();
-static PARTIAL_COUNTER: AtomicU32 = AtomicU32::new(0);
 
 fn jobs() -> &'static Mutex<HashMap<String, JobState>> {
   JOBS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -181,7 +179,10 @@ impl BatchEmitter {
 }
 
 enum EncodeOutcome {
-  Optimized { output_size: u64 },
+  Optimized {
+    output_path: PathBuf,
+    output_size: u64,
+  },
   AlreadyOptimized,
   Failed(ProcessingError),
   Canceled,
@@ -249,27 +250,6 @@ where
       continue;
     }
 
-    // Reserve collision-safe final name: <stem>-optimized.pdf
-    let final_path = match export::resolve_output_path(output_dir, file, "pdf", Some("-optimized"))
-    {
-      Ok(p) => p,
-      Err(e) => {
-        items.push(OptimizePdfFileResult {
-          source_path,
-          outcome: PdfOptimizeOutcome::Failed,
-          original_size,
-          output_path: None,
-          output_size: None,
-          error: Some(e.into_dto()),
-          warnings: None,
-        });
-        emitter.completed.store(index as u32 + 1, Ordering::Relaxed);
-        emitter.finish_file();
-        continue;
-      }
-    };
-    let partial_path = resolve_partial_path(output_dir, &final_path);
-
     let file_name = file
       .file_name()
       .map(|n| n.to_string_lossy().into_owned())
@@ -281,20 +261,22 @@ where
       &qpdf_bin,
       request.preset,
       file,
-      &final_path,
-      &partial_path,
+      output_dir,
       &emitter,
       &request.job_id,
     );
 
     let was_canceled = matches!(outcome, EncodeOutcome::Canceled);
     match outcome {
-      EncodeOutcome::Optimized { output_size } => {
+      EncodeOutcome::Optimized {
+        output_path,
+        output_size,
+      } => {
         items.push(OptimizePdfFileResult {
           source_path,
           outcome: PdfOptimizeOutcome::Optimized,
           original_size,
-          output_path: Some(final_path.to_string_lossy().into_owned()),
+          output_path: Some(output_path.to_string_lossy().into_owned()),
           output_size: Some(output_size),
           error: None,
           warnings: None,
@@ -377,11 +359,15 @@ fn optimize_one_file(
   qpdf_bin: &Path,
   preset: PdfOptimizationPreset,
   input: &Path,
-  final_path: &Path,
-  partial: &Path,
+  output_dir: &Path,
   emitter: &Arc<BatchEmitter>,
   job_id: &str,
 ) -> EncodeOutcome {
+  let staged = match export::stage_output(output_dir, "pdf") {
+    Ok(staged) => staged,
+    Err(error) => return EncodeOutcome::Failed(error),
+  };
+  let partial = staged.as_ref();
   let args = build_qpdf_args(preset, input, partial);
 
   let mut child = match Command::new(qpdf_bin)
@@ -464,19 +450,16 @@ fn optimize_one_file(
   let _ = stderr_handle.join();
 
   if canceled || is_cancel_requested(job_id) {
-    let _ = std::fs::remove_file(partial);
     return EncodeOutcome::Canceled;
   }
 
   if let Some(e) = status_err {
-    let _ = std::fs::remove_file(partial);
     return EncodeOutcome::Failed(ProcessingError::processing_failed(format!(
       "Could not read PDF engine status: {e}"
     )));
   }
 
   let Some(status) = exit_status else {
-    let _ = std::fs::remove_file(partial);
     return EncodeOutcome::Failed(ProcessingError::processing_failed(
       "PDF engine exited unexpectedly",
     ));
@@ -484,7 +467,6 @@ fn optimize_one_file(
 
   // Strict warning handling: only exit 0 is success; 3 is warnings, 2 is errors.
   if !status.success() {
-    let _ = std::fs::remove_file(partial);
     let code = status
       .code()
       .map(|c| c.to_string())
@@ -494,8 +476,6 @@ fn optimize_one_file(
     if !tail.is_empty() {
       msg.push_str(&format!(": {tail}"));
     }
-    // Map known error patterns to stable codes?
-    // Keep as invalid_pdf for most, but preserve distinction for engine unavailable.
     return EncodeOutcome::Failed(ProcessingError::invalid_pdf(msg));
   }
 
@@ -511,7 +491,6 @@ fn optimize_one_file(
   {
     Ok(child) => child,
     Err(_) => {
-      let _ = std::fs::remove_file(partial);
       return EncodeOutcome::Failed(ProcessingError::pdf_engine_unavailable(
         "Could not start PDF engine",
       ));
@@ -521,13 +500,11 @@ fn optimize_one_file(
     if is_cancel_requested(job_id) {
       let _ = check_child.kill();
       let _ = check_child.wait();
-      let _ = std::fs::remove_file(partial);
       return EncodeOutcome::Canceled;
     }
     match check_child.try_wait() {
       Ok(Some(status)) if status.success() => break,
       Ok(Some(_)) => {
-        let _ = std::fs::remove_file(partial);
         return EncodeOutcome::Failed(ProcessingError::invalid_pdf(
           "Optimized PDF failed validation",
         ));
@@ -536,7 +513,6 @@ fn optimize_one_file(
       Err(e) => {
         let _ = check_child.kill();
         let _ = check_child.wait();
-        let _ = std::fs::remove_file(partial);
         return EncodeOutcome::Failed(ProcessingError::processing_failed(format!(
           "Could not read PDF validation status: {e}"
         )));
@@ -544,11 +520,10 @@ fn optimize_one_file(
     }
   }
 
-  // Compare byte sizes before commit: rename only when strictly smaller.
+  // Commit only when the output is strictly smaller.
   let original_size = match std::fs::metadata(input) {
     Ok(meta) => meta.len(),
     Err(_) => {
-      let _ = std::fs::remove_file(partial);
       return EncodeOutcome::Failed(ProcessingError::file_not_found(
         "Source PDF is no longer available",
       ));
@@ -563,30 +538,26 @@ fn optimize_one_file(
     }
   };
   if partial_size == 0 {
-    let _ = std::fs::remove_file(partial);
     return EncodeOutcome::Failed(ProcessingError::write_failed(
       "PDF engine produced an empty output",
     ));
   }
   if partial_size >= original_size {
-    let _ = std::fs::remove_file(partial);
     return EncodeOutcome::AlreadyOptimized;
   }
 
   if is_cancel_requested(job_id) {
-    let _ = std::fs::remove_file(partial);
     return EncodeOutcome::Canceled;
   }
 
-  if let Err(e) = std::fs::rename(partial, final_path) {
-    let _ = std::fs::remove_file(partial);
-    return EncodeOutcome::Failed(ProcessingError::write_failed(format!(
-      "Could not finalize output '{}': {e}",
-      final_path.display()
-    )));
-  }
+  let output_path =
+    match export::commit_output(staged, output_dir, input, "pdf", Some("-optimized")) {
+      Ok(path) => path,
+      Err(error) => return EncodeOutcome::Failed(error),
+    };
 
   EncodeOutcome::Optimized {
+    output_path,
     output_size: partial_size,
   }
 }
@@ -604,20 +575,6 @@ fn sanitize_stderr_line(line: &str) -> String {
 fn tail_message(tail: &Mutex<VecDeque<String>>) -> String {
   let tail = tail.lock().unwrap();
   tail.iter().cloned().collect::<Vec<_>>().join(" | ")
-}
-
-fn resolve_partial_path(output_dir: &Path, final_path: &Path) -> PathBuf {
-  let stem = final_path
-    .file_stem()
-    .map(|s| s.to_string_lossy().into_owned())
-    .unwrap_or_else(|| "output".into());
-  loop {
-    let n = PARTIAL_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
-    let candidate = output_dir.join(format!("{stem}.{PARTIAL_HINT}{n}.pdf"));
-    if !candidate.exists() {
-      return candidate;
-    }
-  }
 }
 
 #[cfg(test)]
@@ -713,24 +670,6 @@ mod tests {
     assert!(args.contains(&"C:/in/input.pdf".to_string()));
     assert!(args.contains(&"C:/out/input.part-1.pdf".to_string()));
     assert!(args.contains(&"--jpeg-quality=80".to_string()));
-  }
-
-  #[test]
-  fn partial_paths_are_unique() {
-    let dir = std::env::temp_dir().join(format!(
-      "tangan-pdf-optimize-test-{}-{}",
-      std::process::id(),
-      A32::new(0).fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let final_path = dir.join("doc-optimized.pdf");
-    let first = resolve_partial_path(&dir, &final_path);
-    assert!(first.to_string_lossy().contains(".part-"));
-    assert_eq!(first.extension().and_then(|s| s.to_str()), Some("pdf"));
-    std::fs::write(&first, b"occupy").unwrap();
-    let second = resolve_partial_path(&dir, &final_path);
-    assert_ne!(first, second);
-    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]

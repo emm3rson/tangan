@@ -39,9 +39,12 @@ export function VideoProcessor() {
   const [completedFiles, setCompletedFiles] = useState(0)
   const [totalFiles, setTotalFiles] = useState(0)
   const [currentFile, setCurrentFile] = useState<string>()
-  const [progress, setProgress] = useState(0)
+  const [currentPercent, setCurrentPercent] = useState(0)
   const [runTotal, setRunTotal] = useState(0)
-  const [result, setResult] = useState<VideoBatchResult>()
+  const [result, setResult] = useState<VideoBatchResult & {
+    destination: string
+    outputFormat: VideoOutputFormat
+  }>()
   const [error, setError] = useState<string>()
   const [cancelRequested, setCancelRequested] = useState(false)
   const jobIdRef = useRef<string>('')
@@ -70,7 +73,7 @@ export function VideoProcessor() {
     setCompletedFiles(0)
     setTotalFiles(0)
     setCurrentFile(undefined)
-    setProgress(0)
+    setCurrentPercent(0)
     setResult(undefined)
     setError(undefined)
     setCancelRequested(false)
@@ -81,7 +84,7 @@ export function VideoProcessor() {
     setCompletedFiles(0)
     setTotalFiles(0)
     setCurrentFile(undefined)
-    setProgress(0)
+    setCurrentPercent(0)
     setResult(undefined)
     setError(undefined)
     setCancelRequested(false)
@@ -110,7 +113,8 @@ export function VideoProcessor() {
     jobIdRef.current = jobId
     setError(undefined)
     setPhase('processing')
-    setProgress(0)
+    setCurrentFile(undefined)
+    setCurrentPercent(0)
     setCompletedFiles(0)
     setTotalFiles(validPaths.length)
     setRunTotal(validPaths.length)
@@ -125,9 +129,7 @@ export function VideoProcessor() {
       setCompletedFiles(completed)
       setTotalFiles(total)
       setCurrentFile(active)
-      setProgress(
-        Math.round(((completed + (currentFilePercent ?? 0) / 100) / total) * 100)
-      )
+      setCurrentPercent(currentFilePercent ?? 0)
     }
 
     try {
@@ -142,14 +144,14 @@ export function VideoProcessor() {
         },
         onProgress
       )
-      setResult(batchResult)
+      setResult({ ...batchResult, destination, outputFormat })
       setPhase('done')
     } catch (e) {
       setPhase('editing')
       setCompletedFiles(0)
       setTotalFiles(0)
       setCurrentFile(undefined)
-      setProgress(0)
+      setCurrentPercent(0)
       setCancelRequested(false)
       setError(getErrorMessage(e))
     }
@@ -199,7 +201,7 @@ export function VideoProcessor() {
       ? 'Batch canceled'
       : isAllFailed
         ? 'No files processed'
-        : `${succeeded} ${succeeded === 1 ? 'file' : 'files'} processed to ${outputFormat.toUpperCase()}`
+        : `${succeeded} ${succeeded === 1 ? 'file' : 'files'} processed to ${result.outputFormat.toUpperCase()}`
 
     const successfulItems = result.items.filter((item) => item.success)
     const finishedBeforeCancel = result.items.filter(
@@ -221,7 +223,7 @@ export function VideoProcessor() {
               <div className="space-y-2">
                 <BeforeAfter before={before} after={after} />
                 <p className="font-mono text-[13px] text-muted-foreground">
-                  Saved to <span className="text-foreground">{exportPath}</span>
+                  Saved to <span className="text-foreground">{result.destination}</span>
                 </p>
               </div>
             ) : null
@@ -235,7 +237,7 @@ export function VideoProcessor() {
                   <Button
                     variant="secondary"
                     icon={<FolderIcon size={15} />}
-                    onClick={() => void desktop.openFolder(exportPath)}
+                    onClick={() => void desktop.openFolder(result.destination)}
                   >
                     Open folder
                   </Button>
@@ -261,7 +263,7 @@ export function VideoProcessor() {
                 <Button
                   variant="secondary"
                   icon={<FolderIcon size={15} />}
-                  onClick={() => void desktop.openFolder(exportPath)}
+                  onClick={() => void desktop.openFolder(result.destination)}
                 >
                   Open folder
                 </Button>
@@ -301,7 +303,7 @@ export function VideoProcessor() {
     }
     const index = readyIndex.get(file.path)
     if (index !== undefined && index < completedFiles) return 'done'
-    if (currentFile === file.path) return 'processing'
+    if (currentFile && index === completedFiles) return 'processing'
     return 'idle'
   }
 
@@ -321,7 +323,8 @@ export function VideoProcessor() {
           <BatchProgress
             completedFiles={completedFiles}
             totalFiles={totalFiles}
-            progress={progress}
+            currentFile={currentFile}
+            currentFilePercent={currentPercent}
             cancelRequested={cancelRequested}
             onCancel={() => void cancel()}
           />

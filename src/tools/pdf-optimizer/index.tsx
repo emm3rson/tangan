@@ -42,9 +42,8 @@ export function PdfOptimizer() {
   const [totalFiles, setTotalFiles] = useState(0)
   const [currentFile, setCurrentFile] = useState<string>()
   const [currentPercent, setCurrentPercent] = useState<number>(0)
-  const [progress, setProgress] = useState(0)
   const [runTotal, setRunTotal] = useState(0)
-  const [result, setResult] = useState<OptimizePdfBatchResult>()
+  const [result, setResult] = useState<OptimizePdfBatchResult & { destination: string }>()
   const [error, setError] = useState<string>()
   const [cancelRequested, setCancelRequested] = useState(false)
   const jobIdRef = useRef<string>('')
@@ -69,7 +68,6 @@ export function PdfOptimizer() {
     setTotalFiles(0)
     setCurrentFile(undefined)
     setCurrentPercent(0)
-    setProgress(0)
     setResult(undefined)
     setError(undefined)
     setCancelRequested(false)
@@ -81,7 +79,6 @@ export function PdfOptimizer() {
     setTotalFiles(0)
     setCurrentFile(undefined)
     setCurrentPercent(0)
-    setProgress(0)
     setResult(undefined)
     setError(undefined)
     setCancelRequested(false)
@@ -106,7 +103,6 @@ export function PdfOptimizer() {
     jobIdRef.current = jobId
     setError(undefined)
     setPhase('processing')
-    setProgress(0)
     setCompletedFiles(0)
     setTotalFiles(validPaths.length)
     setRunTotal(validPaths.length)
@@ -124,8 +120,6 @@ export function PdfOptimizer() {
       setTotalFiles(total)
       setCurrentFile(active)
       setCurrentPercent(currentFilePercent ?? 0)
-      const pct = total > 0 ? ((completed + (currentFilePercent ?? 0) / 100) / total) * 100 : 0
-      setProgress(Math.round(pct))
     }
 
     try {
@@ -138,7 +132,7 @@ export function PdfOptimizer() {
         },
         onProgress
       )
-      setResult(batchResult)
+      setResult({ ...batchResult, destination })
       setPhase('done')
     } catch (e) {
       setPhase('editing')
@@ -146,7 +140,6 @@ export function PdfOptimizer() {
       setTotalFiles(0)
       setCurrentFile(undefined)
       setCurrentPercent(0)
-      setProgress(0)
       setCancelRequested(false)
       setError(getErrorMessage(e))
     }
@@ -215,7 +208,7 @@ export function PdfOptimizer() {
               <div className="space-y-2">
                 <BeforeAfter before={before} after={after} />
                 <p className="font-mono text-[13px] text-muted-foreground">
-                  Saved to <span className="text-foreground">{exportPath}</span>
+                  Saved to <span className="text-foreground">{result.destination}</span>
                 </p>
               </div>
             ) : !isAllFailed && alreadyItems.length > 0 ? (
@@ -233,7 +226,7 @@ export function PdfOptimizer() {
                   <Button
                     variant="secondary"
                     icon={<FolderIcon size={15} />}
-                    onClick={() => void desktop.openFolder(exportPath)}
+                    onClick={() => void desktop.openFolder(result.destination)}
                   >
                     Open folder
                   </Button>
@@ -252,7 +245,7 @@ export function PdfOptimizer() {
                   <Button
                     variant="secondary"
                     icon={<FolderIcon size={15} />}
-                    onClick={() => void desktop.openFolder(exportPath)}
+                    onClick={() => void desktop.openFolder(result.destination)}
                   >
                     Open folder
                   </Button>
@@ -337,7 +330,7 @@ export function PdfOptimizer() {
     }
     const idx = readyIndex.get(file.path)
     if (idx !== undefined && idx < completedFiles) return 'done'
-    if (currentFile === file.path) return 'processing'
+    if (currentFile && idx === completedFiles) return 'processing'
     return 'idle'
   }
 
@@ -353,7 +346,6 @@ export function PdfOptimizer() {
           <BatchProgress
             completedFiles={completedFiles}
             totalFiles={totalFiles}
-            progress={progress}
             currentFile={currentFile}
             currentFilePercent={currentPercent}
             cancelRequested={cancelRequested}

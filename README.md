@@ -24,14 +24,15 @@ Tangan includes eight focused utilities:
 ## Requirements
 
 - **Operating System**: Windows 10/11 (x64)
-- **Node.js**: 24+ with npm
+- **Node.js**: 24.15+ on the 24.x line, or 26+ with npm
 - **Rust**: 1.97+ (MSVC toolchain, `x86_64-pc-windows-msvc`)
+- **PowerShell**: 7+ (`pwsh`) for binary staging and release scripts
 
 ## Setup
 
 1. Clone the repository and install frontend dependencies:
    ```bash
-   npm install
+   npm ci
    ```
 
 2. Stage the bundled runtime binaries (FFmpeg and qpdf):
@@ -48,7 +49,7 @@ Tangan includes eight focused utilities:
 | `npm run dev` | Run the frontend Vite dev server in isolation (browser UI only) |
 | `npm run build` | Type-check TypeScript and build the production frontend bundle |
 | `npm run test` | Run frontend unit and integration tests using Vitest |
-| `npm run test:release` | Verify release version and lockfile updates in temporary copies |
+| `npm run test:release` | Verify release versioning and installer selection in temporary copies |
 | `npm run lint` | Run ESLint across frontend TypeScript sources |
 | `npm run typecheck` | Check TypeScript without building |
 | `npm run format:check` | Check frontend formatting with Prettier |
@@ -59,7 +60,7 @@ Tangan includes eight focused utilities:
 
 ## Architecture
 
-- **Frontend**: React 19, TypeScript 5.9, Vite, and Tailwind CSS. The frontend manages user interaction, queue presentation, and tool configuration.
+- **Frontend**: React 19, TypeScript 6, Vite, and Tailwind CSS. The frontend manages user interaction, queue presentation, and tool configuration.
 - **Native Core**: Tauri 2 with Rust. Handles file decoding, encoding, batch concurrency, and child process execution via typed IPC commands (`src-tauri/src/`).
 - **Engines & Crates**: `oxipng` for PNG optimization, `image` and `resvg` for image and vector processing, `vtracer` for raster tracing, `pdf-inspector` for PDF text extraction, `kmeans_colors` for palette clustering, bundled `ffmpeg` for video transcoding, and bundled `qpdf` for PDF stream optimization.
 

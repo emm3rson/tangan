@@ -171,11 +171,11 @@ if (-not $SkipChecks) {
   if ($LASTEXITCODE -ne 0) { throw "cargo fmt check failed" }
 
   Write-Host "  cargo clippy..." -ForegroundColor DarkGray
-  cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+  cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
   if ($LASTEXITCODE -ne 0) { throw "clippy failed" }
 
   Write-Host "  cargo test..." -ForegroundColor DarkGray
-  cargo test --manifest-path src-tauri/Cargo.toml
+  cargo test --manifest-path src-tauri/Cargo.toml --locked
   if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 
   Write-Step "Validation passed"
@@ -184,31 +184,29 @@ if (-not $SkipChecks) {
 }
 
 # --- Tauri bundle ---
+# Tangan's Windows x64 bundle uses Tauri's versioned NSIS filename.
+$tauriConfig = Get-Content -LiteralPath (Join-Path $RepoRoot "src-tauri/tauri.conf.json") -Raw | ConvertFrom-Json
+$nsisDir = Join-Path $RepoRoot "src-tauri/target/release/bundle/nsis"
+$installerName = '{0}_{1}_x64-setup.exe' -f $tauriConfig.productName, $tauriConfig.version
+$installerPath = Join-Path $nsisDir $installerName
+$previousInstaller = Get-Item -LiteralPath $installerPath -ErrorAction SilentlyContinue
+
 # Tauri's beforeBuildCommand builds the frontend once.
 Write-Step 'Building Tauri bundle (this takes a while)'
-npm run tauri -- build
+npm run tauri -- build -- --locked
 if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
 
-# --- Locate NSIS installer ---
-$nsisDir = Join-Path $RepoRoot "src-tauri/target/release/bundle/nsis"
-$msiDir = Join-Path $RepoRoot "src-tauri/target/release/bundle/msi"
-$installer = $null
-if (Test-Path $nsisDir) {
-  $installer = Get-ChildItem -Path $nsisDir -Filter *.exe -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$installer = Get-Item -LiteralPath $installerPath -ErrorAction SilentlyContinue
+if (-not $installer -or $installer.PSIsContainer -or $installer.Length -eq 0) {
+  throw "Expected NSIS installer was not produced: $installerPath"
 }
-# fallback to MSI if no NSIS exe found (e.g. if tauri.conf adds msi target)
-if (-not $installer -and (Test-Path $msiDir)) {
-  $installer = Get-ChildItem -Path $msiDir -Filter *.msi -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-}
-if (-not $installer -and -not $NoInstall) {
-  Write-Warning "Installer not found in $nsisDir - listing bundle contents:"
-  Get-ChildItem -Path (Join-Path $RepoRoot "src-tauri/target/release/bundle") -Recurse -ErrorAction SilentlyContinue | Select-Object FullName | Format-Table
-  throw "NSIS installer not found after build"
+if ($previousInstaller -and $installer.LastWriteTimeUtc -eq $previousInstaller.LastWriteTimeUtc) {
+  throw "Expected NSIS installer was not rebuilt: $installerPath"
 }
 
 if ($NoInstall) {
   Write-Step 'Build done - installer launch skipped (--NoInstall)'
-  if ($installer) { Write-Host "  Installer at: $($installer.FullName)" -ForegroundColor DarkGray }
+  Write-Host "  Installer at: $($installer.FullName)" -ForegroundColor DarkGray
   exit 0
 }
 
@@ -221,11 +219,7 @@ try {
   Write-Host "Installer window triggered." -ForegroundColor Green
 } catch {
   Write-Warning "Start-Process failed, trying fallback: $_"
-  if ($installer.Extension -eq ".msi") {
-    Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$($installer.FullName)`"" -Verb RunAs
-  } else {
-    Start-Process -FilePath $installer.FullName -Verb RunAs
-  }
+  Start-Process -FilePath $installer.FullName -Verb RunAs
 }
 
-Write-Host "`nDone. Version $newVersion (if bumped) built and installer launched." -ForegroundColor Cyan
+Write-Host "`nDone. Version $($tauriConfig.version) built and installer launched." -ForegroundColor Cyan

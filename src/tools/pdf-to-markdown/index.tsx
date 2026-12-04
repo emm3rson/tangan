@@ -27,7 +27,7 @@ export function PdfToMarkdown() {
   const [files, setFiles] = useState<InputFile[]>([])
   const [progress, setProgress] = useState(0)
   const [currentFile, setCurrentFile] = useState<string>()
-  const [result, setResult] = useState<BatchResult>()
+  const [result, setResult] = useState<BatchResult & { destination: string }>()
   const [error, setError] = useState<string>()
 
   const addFiles = async (paths?: string[]) => {
@@ -91,7 +91,7 @@ export function PdfToMarkdown() {
         },
         onProgress
       )
-      setResult(batchResult)
+      setResult({ ...batchResult, destination })
       setPhase('done')
     } catch (e) {
       setPhase('editing')
@@ -132,7 +132,7 @@ export function PdfToMarkdown() {
           metrics={
             !isAllFailed ? (
               <p className="font-mono text-[13px] text-muted-foreground">
-                Saved to <span className="text-foreground">{exportPath}</span>
+                Saved to <span className="text-foreground">{result.destination}</span>
               </p>
             ) : null
           }
@@ -152,7 +152,7 @@ export function PdfToMarkdown() {
                 <Button
                   variant="primary"
                   icon={<FolderIcon size={16} />}
-                  onClick={() => desktop.openFolder(exportPath)}
+                  onClick={() => desktop.openFolder(result.destination)}
                 >
                   Open folder
                 </Button>

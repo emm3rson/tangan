@@ -10,7 +10,7 @@ use crate::models::{
 };
 use crate::services::{batch, export};
 use image::{DynamicImage, GenericImageView, ImageDecoder};
-use vtracer::{ColorImage, ColorMode, Config, Preset};
+use vtracer::{ColorImage, Config, FitMode, Preset};
 
 const MAX_TRACE_PIXELS: u64 = 4_000_000;
 const RESIZE_GUIDANCE: &str =
@@ -34,21 +34,7 @@ pub fn export_file(
 ) -> Result<PathBuf, ProcessingError> {
   export::ensure_output_dir(output_dir)?;
   let (svg, _, _) = trace_to_svg(source_path, options)?;
-  let output_path = export::resolve_output_path(output_dir, source_path, "svg", None)?;
-  std::fs::write(&output_path, svg.as_bytes()).map_err(|error| {
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-      ProcessingError::permission_denied(format!(
-        "Permission denied writing '{}': {error}",
-        output_path.display()
-      ))
-    } else {
-      ProcessingError::write_failed(format!(
-        "Could not write output file '{}': {error}",
-        output_path.display()
-      ))
-    }
-  })?;
-  Ok(output_path)
+  export::write_output(output_dir, source_path, "svg", None, svg.as_bytes())
 }
 
 pub fn run_batch<F>(
@@ -197,13 +183,12 @@ fn trace_to_svg(
     height: trace_height as usize,
   };
   let config = tracer_config(options);
-  let svg = catch_unwind(AssertUnwindSafe(|| vtracer::convert(image, config)))
+  let svg = catch_unwind(AssertUnwindSafe(|| config.build()?.to_svg(&image)))
     .map_err(|_| ProcessingError::processing_failed("The tracing engine stopped unexpectedly"))?
     .map_err(|error| {
       ProcessingError::processing_failed(format!("Could not trace image: {error}"))
     })?;
 
-  let svg = svg.to_string();
   let svg = if has_transparency && options.color_mode == TraceColorMode::Color {
     crop_transparent_border(&svg, width, height, trace_width, trace_height)
   } else {
@@ -284,14 +269,10 @@ fn tracer_config(options: TraceOptions) -> Config {
     TraceColorMode::Color => Preset::Poster,
     TraceColorMode::Binary => Preset::Bw,
   });
-  config.color_mode = match options.color_mode {
-    TraceColorMode::Color => ColorMode::Color,
-    TraceColorMode::Binary => ColorMode::Binary,
-  };
   config.mode = if options.smooth {
-    visioncortex::PathSimplifyMode::Spline
+    FitMode::Spline
   } else {
-    visioncortex::PathSimplifyMode::Polygon
+    FitMode::Polygon
   };
   let (speckle, precision, layer_difference) = match options.detail {
     TraceDetail::Low => (10, 6, 32),

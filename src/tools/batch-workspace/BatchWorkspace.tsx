@@ -8,7 +8,6 @@ import {
   FileListHeader,
   FileRow,
   ResizePanel,
-  type RowStatus,
 } from '@/components/workspace'
 import {
   desktop,
@@ -16,6 +15,7 @@ import {
   type ImageFormat,
   type InputFile,
   type PngOptimizationLevel,
+  type ProgressHandler,
   type ResizeOptions,
 } from '@/services/tauri'
 import { useSettings } from '@/app/providers/SettingsProvider'
@@ -47,9 +47,11 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
       : (tool.imageCompressor?.pngLevel ?? 'balanced')
   )
   const [resize, setResize] = useState<ResizeOptions>({ mode: 'original' })
-  const [progress, setProgress] = useState(0)
-  const [currentFile, setCurrentFile] = useState<string>()
-  const [result, setResult] = useState<BatchResult>()
+  const [batchProgress, setBatchProgress] = useState({ completed: 0, total: 0 })
+  const [result, setResult] = useState<BatchResult & {
+    destination: string
+    format: ImageFormat
+  }>()
   const [error, setError] = useState<string>()
 
   const changeFormat = (next: ImageFormat) => {
@@ -93,8 +95,7 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
 
   const reset = () => {
     setFiles([])
-    setProgress(0)
-    setCurrentFile(undefined)
+    setBatchProgress({ completed: 0, total: 0 })
     setResult(undefined)
     setError(undefined)
     setPhase('empty')
@@ -109,33 +110,23 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
   }
 
   const process = async () => {
-    const destination = exportPath || (await chooseExportPath())
-    if (!destination) return
-    const paths = files
-      .filter((file) => file.status === 'ready')
-      .map((file) => file.path)
+    const paths = validFiles.map((file) => file.path)
     if (paths.length === 0) {
       setError('No supported images to process.')
       return
     }
-    setError(undefined)
-    setPhase('processing')
-    setProgress(0)
-
-    const onProgress = ({
-      completed,
-      total,
-      currentFile: active,
-    }: {
-      completed: number
-      total: number
-      currentFile?: string
-    }) => {
-      setProgress(Math.round((completed / total) * 100))
-      setCurrentFile(active)
+    const onProgress: ProgressHandler = ({ completed, total }) => {
+      setBatchProgress((current) =>
+        current.completed >= completed ? current : { completed, total }
+      )
     }
 
     try {
+      const destination = exportPath || (await chooseExportPath())
+      if (!destination) return
+      setError(undefined)
+      setPhase('processing')
+      setBatchProgress({ completed: 0, total: paths.length })
       const next =
         mode === 'convert'
           ? await desktop.convertImages(
@@ -159,7 +150,7 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
               },
               onProgress
             )
-      setResult(next)
+      setResult({ ...next, destination, format })
       setPhase('done')
     } catch (e) {
       setPhase('editing')
@@ -216,7 +207,7 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
         ? 'No files converted'
         : 'No files compressed'
       : mode === 'convert'
-        ? `${result.succeeded} ${result.succeeded === 1 ? 'file' : 'files'} converted to ${format.toUpperCase()}`
+        ? `${result.succeeded} ${result.succeeded === 1 ? 'file' : 'files'} converted to ${result.format.toUpperCase()}`
         : `${result.succeeded} ${result.succeeded === 1 ? 'file' : 'files'} compressed`
 
     return (
@@ -229,7 +220,7 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
               <BeforeAfter before={before} after={after} />
             ) : (
               <p className="font-mono text-[13px] text-muted-foreground">
-                Saved to <span className="text-foreground">{exportPath}</span>
+                Saved to <span className="text-foreground">{result.destination}</span>
               </p>
             )
           }
@@ -248,10 +239,7 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
                 <Button
                   variant="secondary"
                   icon={<FolderIcon size={15} />}
-                  onClick={async () => {
-                    const destination = exportPath || (await chooseExportPath())
-                    if (destination) void desktop.openFolder(destination)
-                  }}
+                  onClick={() => void desktop.openFolder(result.destination)}
                 >
                   Open destination folder
                 </Button>
@@ -270,19 +258,10 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
     )
   }
 
-  const statuses = (file: InputFile): RowStatus =>
-    file.status === 'invalid'
-      ? 'failed'
-      : phase !== 'processing'
-        ? 'idle'
-        : result?.items.find((item) => item.sourcePath === file.path)?.success
-          ? 'done'
-          : currentFile === file.path
-            ? 'processing'
-            : 'idle'
-
-  const doneCount = Math.round((progress / 100) * files.length)
-  const skipped = files.filter((file) => file.status === 'invalid').length
+  const readyCount = validFiles.length
+  const { completed, total } = batchProgress
+  const progress = total > 0 ? Math.round((completed / total) * 100) : 0
+  const skipped = files.length - readyCount
   const firstSized =
     validFiles.find((file) => file.width > 0 && file.height > 0) ??
     files.find((file) => file.width > 0 && file.height > 0)
@@ -303,8 +282,7 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
           <div className="mb-3.5" role="status" aria-live="polite" aria-busy="true">
             <div className="flex items-center justify-between mb-2">
               <span className="text-[13.5px] font-medium">
-                Processing {Math.min(doneCount + 1, files.length)} of{' '}
-                {files.length}
+                Processing {Math.min(completed + 1, total)} of {total}
               </span>
               <span className="font-mono text-[12px] text-muted-foreground">
                 {progress}%
@@ -332,7 +310,7 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
             <FileRow
               key={file.path}
               file={file}
-              status={statuses(file)}
+              status={file.status === 'invalid' ? 'failed' : 'idle'}
               error={file.status === 'invalid' ? file.error : undefined}
               onRemove={
                 phase === 'processing'

@@ -6,7 +6,7 @@ bundled engines first using the setup instructions in [README.md](../README.md).
 ```powershell
 npm run build:install
 npm run build:install -- -Bump patch -NoInstall
-npm run build:install -- -Version 0.6.0 -NoInstall
+npm run build:install -- -Version 0.6.1 -NoInstall
 npm run build:install:bump
 ```
 
@@ -26,12 +26,11 @@ files and stop the script.
 Validation runs frontend typecheck, lint, and tests, followed by native
 formatting, Clippy, and tests. Tauri builds the frontend through
 `beforeBuildCommand` and packages the installer, so the frontend builds once.
-Unless `-NoInstall` is passed, the helper launches the newest NSIS installer
-(with an MSI fallback if bundle targets change).
+The helper checks that the build produced the expected versioned x64 NSIS
+installer, then launches it unless `-NoInstall` is passed.
 
 See [Build a release](../README.md#build-a-release) for distribution checks and
 installer output locations.
 
-Run `npm run test:release` to verify version and lockfile updates in temporary
-copies. This requires PowerShell 7 and cached Cargo dependencies; it does not
-build or install the app.
+Run `npm run test:release` to verify version, lockfile, and installer selection
+in temporary copies. This requires PowerShell 7 and cached Cargo dependencies.

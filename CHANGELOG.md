@@ -2,6 +2,19 @@
 
 Outcome-focused history of completed releases and capabilities.
 
+## Release v0.6.1 - 2026-12-04
+
+### Reliable local exports and progress
+
+- Reserve export names without overwriting originals or other outputs, even when files in a batch share a name.
+- Keep completion summaries tied to the submitted format and destination. Count supported inputs in progress and show per-file progress during video and PDF optimization.
+- Restrict video probing and transcoding to the local file protocol.
+
+### Updated engines and release checks
+
+- Refresh the React and Tauri stacks, VTracer, the PDF and SVG libraries, and bundled FFmpeg 9.1 and qpdf 12.4.2. Use the PDF parser’s embedded character maps for offline extraction.
+- Validate freshly staged and cached engines, and require a fresh versioned NSIS installer from each release build.
+
 ## Release v0.6.0 - 2026-10-15
 
 ### Raster artwork to SVG

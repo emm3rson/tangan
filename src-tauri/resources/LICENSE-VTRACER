@@ -1,8 +1,8 @@
-VTracer 0.6.5
+VTracer 1.0.0
 https://github.com/visioncortex/vtracer
 Distributed under the MIT license option.
 
-Copyright (c) 2023 Tsang Hao Fung
+Copyright (c) 2024 TSANG, Hao Fung
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -28,7 +28,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-VisionCortex 0.8.10
+VisionCortex 0.9.3
 https://github.com/visioncortex/visioncortex
 Distributed under the MIT license option.
 
