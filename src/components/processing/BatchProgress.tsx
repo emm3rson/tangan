@@ -1,5 +1,5 @@
-import { Button, ProgressBar } from '../ui'
-import { XIcon } from '../ui/icons'
+import { Button, ProgressBar } from "../ui";
+import { XIcon } from "../ui/icons";
 
 export function BatchProgress({
   completedFiles,
@@ -7,18 +7,22 @@ export function BatchProgress({
   cancelRequested,
   onCancel,
   currentFile,
-  currentFilePercent
+  currentFilePercent,
 }: {
-  completedFiles: number
-  totalFiles: number
-  cancelRequested: boolean
-  onCancel: () => void
-  currentFile?: string
-  currentFilePercent?: number
+  completedFiles: number;
+  totalFiles: number;
+  cancelRequested: boolean;
+  onCancel: () => void;
+  currentFile?: string;
+  currentFilePercent?: number;
 }) {
-  const progress = totalFiles > 0
-    ? Math.round(((completedFiles + (currentFilePercent ?? 0) / 100) / totalFiles) * 100)
-    : 0
+  const progress =
+    totalFiles > 0
+      ? Math.round(
+          ((completedFiles + (currentFilePercent ?? 0) / 100) / totalFiles) *
+            100,
+        )
+      : 0;
 
   return (
     <div className="mb-3.5" role="status" aria-live="polite" aria-busy="true">
@@ -44,9 +48,9 @@ export function BatchProgress({
           disabled={cancelRequested}
           onClick={onCancel}
         >
-          {cancelRequested ? 'Canceling…' : 'Cancel'}
+          {cancelRequested ? "Canceling…" : "Cancel"}
         </Button>
       </div>
     </div>
-  )
+  );
 }

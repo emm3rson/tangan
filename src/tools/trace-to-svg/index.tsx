@@ -1,12 +1,12 @@
-import { useRef, useState, type ReactNode } from 'react'
-import { Button, Checkbox, ProgressBar, Segmented } from '@/components/ui'
+import { useRef, useState, type ReactNode } from "react";
+import { Button, Checkbox, ProgressBar, Segmented } from "@/components/ui";
 import {
   FolderIcon,
   RotateCcwIcon,
   TraceIcon,
   XIcon,
-} from '@/components/ui/icons'
-import { Completion } from '@/components/processing/Completion'
+} from "@/components/ui/icons";
+import { Completion } from "@/components/processing/Completion";
 import {
   DropZone,
   ExportLocation,
@@ -14,253 +14,254 @@ import {
   FileRow,
   toAssetUrl,
   type RowStatus,
-} from '@/components/workspace'
+} from "@/components/workspace";
 import {
   desktop,
   type BatchResult,
   type InputFile,
   type TraceColorMode,
   type TraceDetail,
-} from '@/services/tauri'
-import { useSettings } from '@/app/providers/SettingsProvider'
-import type { ToolDefinition } from '../types'
-import { appendUniqueByPath, getErrorMessage } from '../shared/file-utils'
+} from "@/services/tauri";
+import { useSettings } from "@/app/providers/SettingsProvider";
+import type { ToolDefinition } from "../types";
+import { appendUniqueByPath, getErrorMessage } from "../shared/file-utils";
 
-type Phase = 'empty' | 'editing' | 'processing' | 'done'
+type Phase = "empty" | "editing" | "processing" | "done";
 type TraceSettings = {
-  colorMode: TraceColorMode
-  detail: TraceDetail
-  smooth: boolean
-}
+  colorMode: TraceColorMode;
+  detail: TraceDetail;
+  smooth: boolean;
+};
 
 const DEFAULT_SETTINGS: TraceSettings = {
-  colorMode: 'color',
-  detail: 'balanced',
+  colorMode: "color",
+  detail: "balanced",
   smooth: true,
-}
+};
 
-const SUPPORTED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp'])
-const MAX_PIXELS = 4_000_000
+const SUPPORTED_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
+const MAX_PIXELS = 4_000_000;
 
 function settingsKey(settings: TraceSettings) {
-  return `${settings.colorMode}:${settings.detail}:${settings.smooth}`
+  return `${settings.colorMode}:${settings.detail}:${settings.smooth}`;
 }
 
 function svgDataUrl(svg: string) {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
 export function TraceToSvg() {
-  const { exportPath, chooseExportPath } = useSettings()
-  const [phase, setPhase] = useState<Phase>('empty')
-  const [files, setFiles] = useState<InputFile[]>([])
-  const [selectedPath, setSelectedPath] = useState<string>()
-  const [settings, setSettings] = useState<TraceSettings>(DEFAULT_SETTINGS)
+  const { exportPath, chooseExportPath } = useSettings();
+  const [phase, setPhase] = useState<Phase>("empty");
+  const [files, setFiles] = useState<InputFile[]>([]);
+  const [selectedPath, setSelectedPath] = useState<string>();
+  const [settings, setSettings] = useState<TraceSettings>(DEFAULT_SETTINGS);
   const [preview, setPreview] = useState<{
-    sourcePath: string
-    settingsKey: string
-    src: string
-    width: number
-    height: number
-  }>()
-  const [previewing, setPreviewing] = useState(false)
-  const [progress, setProgress] = useState(0)
-  const [currentFile, setCurrentFile] = useState<string>()
-  const [result, setResult] = useState<BatchResult>()
-  const [error, setError] = useState<string>()
-  const previewRequestRef = useRef(0)
-  const previewInFlightRef = useRef(false)
-  const intakeGenerationRef = useRef(0)
-  const exportInFlightRef = useRef(false)
-  const phaseRef = useRef<Phase>('empty')
-  const [resultDestination, setResultDestination] = useState('')
+    sourcePath: string;
+    settingsKey: string;
+    src: string;
+    width: number;
+    height: number;
+  }>();
+  const [previewing, setPreviewing] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [currentFile, setCurrentFile] = useState<string>();
+  const [result, setResult] = useState<BatchResult>();
+  const [error, setError] = useState<string>();
+  const previewRequestRef = useRef(0);
+  const previewInFlightRef = useRef(false);
+  const intakeGenerationRef = useRef(0);
+  const exportInFlightRef = useRef(false);
+  const phaseRef = useRef<Phase>("empty");
+  const [resultDestination, setResultDestination] = useState("");
 
   const updatePhase = (next: Phase) => {
-    phaseRef.current = next
-    setPhase(next)
-  }
+    phaseRef.current = next;
+    setPhase(next);
+  };
   const intakeIsActive = () =>
-    phaseRef.current !== 'processing' && phaseRef.current !== 'done'
+    phaseRef.current !== "processing" && phaseRef.current !== "done";
 
   const invalidatePreview = () => {
-    previewRequestRef.current += 1
-    previewInFlightRef.current = false
-    setPreview(undefined)
-    setPreviewing(false)
-    setError(undefined)
-  }
+    previewRequestRef.current += 1;
+    previewInFlightRef.current = false;
+    setPreview(undefined);
+    setPreviewing(false);
+    setError(undefined);
+  };
 
   const addFiles = async (paths?: string[]) => {
-    if (phaseRef.current === 'processing' || phaseRef.current === 'done') return
-    const intakeGeneration = intakeGenerationRef.current
+    if (phaseRef.current === "processing" || phaseRef.current === "done")
+      return;
+    const intakeGeneration = intakeGenerationRef.current;
     try {
-      const selected = paths ?? (await desktop.pickFiles('trace'))
+      const selected = paths ?? (await desktop.pickFiles("trace"));
       if (
         selected.length === 0 ||
         intakeGeneration !== intakeGenerationRef.current ||
         !intakeIsActive()
       )
-        return
-      const inspected = await desktop.inspectFiles(selected)
+        return;
+      const inspected = await desktop.inspectFiles(selected);
       if (intakeGeneration !== intakeGenerationRef.current || !intakeIsActive())
-        return
-      if (inspected.length === 0) return
+        return;
+      if (inspected.length === 0) return;
       const accepted = inspected.map((file) => {
-        const extension = file.extension.toLowerCase()
+        const extension = file.extension.toLowerCase();
         if (!SUPPORTED_EXTENSIONS.has(extension)) {
           return {
             ...file,
-            status: 'invalid' as const,
+            status: "invalid" as const,
             error:
-              extension === 'svg'
-                ? 'SVG files cannot be traced. Choose a PNG, JPG, or WebP image.'
-                : 'Only PNG, JPG, and WebP images can be traced.',
-          }
+              extension === "svg"
+                ? "SVG files cannot be traced. Choose a PNG, JPG, or WebP image."
+                : "Only PNG, JPG, and WebP images can be traced.",
+          };
         }
-        if (file.status === 'ready' && file.width * file.height > MAX_PIXELS) {
+        if (file.status === "ready" && file.width * file.height > MAX_PIXELS) {
           return {
             ...file,
-            status: 'invalid' as const,
+            status: "invalid" as const,
             error:
-              'Image exceeds the 4,000,000 pixel limit. Resize it and add it again.',
-          }
+              "Image exceeds the 4,000,000 pixel limit. Resize it and add it again.",
+          };
         }
-        return file
-      })
-      setFiles((current) => appendUniqueByPath(current, accepted))
+        return file;
+      });
+      setFiles((current) => appendUniqueByPath(current, accepted));
       setSelectedPath(
         (current) =>
-          current ?? accepted.find((file) => file.status === 'ready')?.path,
-      )
-      setResult(undefined)
-      setError(undefined)
-      updatePhase('editing')
+          current ?? accepted.find((file) => file.status === "ready")?.path,
+      );
+      setResult(undefined);
+      setError(undefined);
+      updatePhase("editing");
     } catch (cause) {
       if (
         intakeGeneration === intakeGenerationRef.current &&
         intakeIsActive()
       ) {
-        setError(getErrorMessage(cause))
+        setError(getErrorMessage(cause));
       }
     }
-  }
+  };
 
   const reset = () => {
-    intakeGenerationRef.current += 1
-    invalidatePreview()
-    setFiles([])
-    setSelectedPath(undefined)
-    setProgress(0)
-    setCurrentFile(undefined)
-    setResult(undefined)
-    setError(undefined)
-    updatePhase('empty')
-  }
+    intakeGenerationRef.current += 1;
+    invalidatePreview();
+    setFiles([]);
+    setSelectedPath(undefined);
+    setProgress(0);
+    setCurrentFile(undefined);
+    setResult(undefined);
+    setError(undefined);
+    updatePhase("empty");
+  };
 
   const removeFile = (path: string) => {
-    const remaining = files.filter((file) => file.path !== path)
-    setFiles(remaining)
+    const remaining = files.filter((file) => file.path !== path);
+    setFiles(remaining);
     if (path === selectedPath) {
-      invalidatePreview()
-      setSelectedPath(remaining.find((file) => file.status === 'ready')?.path)
+      invalidatePreview();
+      setSelectedPath(remaining.find((file) => file.status === "ready")?.path);
     }
-    if (remaining.length === 0) reset()
-  }
+    if (remaining.length === 0) reset();
+  };
 
   const selectFile = (path: string) => {
-    if (path === selectedPath) return
-    invalidatePreview()
-    setSelectedPath(path)
-  }
+    if (path === selectedPath) return;
+    invalidatePreview();
+    setSelectedPath(path);
+  };
 
   const changeSettings = (next: Partial<TraceSettings>) => {
-    invalidatePreview()
-    setSettings((current) => ({ ...current, ...next }))
-  }
+    invalidatePreview();
+    setSettings((current) => ({ ...current, ...next }));
+  };
 
   const selectedFile = files.find(
-    (file) => file.path === selectedPath && file.status === 'ready',
-  )
-  const validFiles = files.filter((file) => file.status === 'ready')
+    (file) => file.path === selectedPath && file.status === "ready",
+  );
+  const validFiles = files.filter((file) => file.status === "ready");
   const activePreview =
     preview &&
     selectedFile &&
     preview.sourcePath === selectedFile.path &&
     preview.settingsKey === settingsKey(settings)
       ? preview
-      : undefined
+      : undefined;
 
   const makePreview = async (source = selectedFile) => {
     if (
       !source ||
       previewInFlightRef.current ||
-      phaseRef.current === 'processing'
+      phaseRef.current === "processing"
     )
-      return
-    const requestId = ++previewRequestRef.current
-    previewInFlightRef.current = true
-    setPreview(undefined)
-    setPreviewing(true)
-    setError(undefined)
+      return;
+    const requestId = ++previewRequestRef.current;
+    previewInFlightRef.current = true;
+    setPreview(undefined);
+    setPreviewing(true);
+    setError(undefined);
     try {
       const next = await desktop.previewTrace({
         sourcePath: source.path,
         ...settings,
-      })
-      if (requestId !== previewRequestRef.current) return
+      });
+      if (requestId !== previewRequestRef.current) return;
       setPreview({
         sourcePath: source.path,
         settingsKey: settingsKey(settings),
         src: svgDataUrl(next.svg),
         width: next.width,
         height: next.height,
-      })
+      });
     } catch (cause) {
       if (requestId === previewRequestRef.current)
-        setError(getErrorMessage(cause))
+        setError(getErrorMessage(cause));
     } finally {
       if (requestId === previewRequestRef.current) {
-        previewInFlightRef.current = false
-        setPreviewing(false)
+        previewInFlightRef.current = false;
+        setPreviewing(false);
       }
     }
-  }
+  };
 
   const trace = async () => {
-    if (exportInFlightRef.current || phaseRef.current === 'processing') return
-    const paths = validFiles.map((file) => file.path)
+    if (exportInFlightRef.current || phaseRef.current === "processing") return;
+    const paths = validFiles.map((file) => file.path);
     if (paths.length === 0) {
-      setError('No supported images to trace.')
-      return
+      setError("No supported images to trace.");
+      return;
     }
-    exportInFlightRef.current = true
+    exportInFlightRef.current = true;
     try {
-      const destination = exportPath || (await chooseExportPath())
-      if (!destination) return
-      invalidatePreview()
-      setError(undefined)
-      updatePhase('processing')
-      setProgress(0)
-      setCurrentFile(paths[0])
-      setResultDestination(destination)
+      const destination = exportPath || (await chooseExportPath());
+      if (!destination) return;
+      invalidatePreview();
+      setError(undefined);
+      updatePhase("processing");
+      setProgress(0);
+      setCurrentFile(paths[0]);
+      setResultDestination(destination);
       const next = await desktop.traceImages(
         { files: paths, outputDirectory: destination, ...settings },
         ({ completed, total }) => {
-          setProgress(total > 0 ? Math.round((completed / total) * 100) : 0)
-          setCurrentFile(paths[Math.min(completed, paths.length - 1)])
+          setProgress(total > 0 ? Math.round((completed / total) * 100) : 0);
+          setCurrentFile(paths[Math.min(completed, paths.length - 1)]);
         },
-      )
-      setResult(next)
-      updatePhase('done')
+      );
+      setResult(next);
+      updatePhase("done");
     } catch (cause) {
-      setError(getErrorMessage(cause))
-      updatePhase('editing')
+      setError(getErrorMessage(cause));
+      updatePhase("editing");
     } finally {
-      exportInFlightRef.current = false
+      exportInFlightRef.current = false;
     }
-  }
+  };
 
-  if (phase === 'empty') {
+  if (phase === "empty") {
     return (
       <div className="mx-auto max-w-[560px] pt-6">
         {error && (
@@ -276,26 +277,26 @@ export function TraceToSvg() {
           hint="Best for logos, icons, and illustrations. Photos become stylized shapes and may lose detail. PNG, JPG, and WebP only."
         />
       </div>
-    )
+    );
   }
 
-  if (phase === 'done' && result) {
-    const failures = result.items.filter((item) => !item.success)
-    const allFailed = result.succeeded === 0
-    const partial = result.succeeded > 0 && failures.length > 0
+  if (phase === "done" && result) {
+    const failures = result.items.filter((item) => !item.success);
+    const allFailed = result.succeeded === 0;
+    const partial = result.succeeded > 0 && failures.length > 0;
     return (
       <div className="mx-auto max-w-[760px]">
         <Completion
-          status={allFailed ? 'error' : partial ? 'warning' : 'success'}
+          status={allFailed ? "error" : partial ? "warning" : "success"}
           headline={
             allFailed
-              ? 'No images traced'
-              : `${result.succeeded} ${result.succeeded === 1 ? 'image' : 'images'} traced to SVG`
+              ? "No images traced"
+              : `${result.succeeded} ${result.succeeded === 1 ? "image" : "images"} traced to SVG`
           }
           metrics={
             !allFailed ? (
               <p className="font-mono text-[13px] text-muted-foreground">
-                Saved to{' '}
+                Saved to{" "}
                 <span className="text-foreground">{resultDestination}</span>
               </p>
             ) : null
@@ -306,7 +307,7 @@ export function TraceToSvg() {
               <Button
                 variant="primary"
                 icon={<RotateCcwIcon size={15} />}
-                onClick={() => updatePhase('editing')}
+                onClick={() => updatePhase("editing")}
               >
                 Try again
               </Button>
@@ -320,28 +321,28 @@ export function TraceToSvg() {
                   Open destination folder
                 </Button>
                 <Button
-                  variant={partial ? 'secondary' : 'primary'}
+                  variant={partial ? "secondary" : "primary"}
                   icon={<RotateCcwIcon size={15} />}
                   onClick={reset}
                 >
-                  {partial ? 'Done' : 'Trace more images'}
+                  {partial ? "Done" : "Trace more images"}
                 </Button>
               </>
             )
           }
         />
       </div>
-    )
+    );
   }
 
   const statuses = (file: InputFile): RowStatus =>
-    file.status === 'invalid' ? 'failed' : 'idle'
-  const invalidCount = files.length - validFiles.length
+    file.status === "invalid" ? "failed" : "idle";
+  const invalidCount = files.length - validFiles.length;
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
       <section>
-        {phase === 'processing' ? (
+        {phase === "processing" ? (
           <div
             className="mb-3.5"
             role="status"
@@ -350,8 +351,8 @@ export function TraceToSvg() {
           >
             <div className="mb-2 flex items-center justify-between">
               <span className="text-[13.5px] font-medium">
-                Tracing{' '}
-                {currentFile ? currentFile.split(/[/\\]/).pop() : 'images'}…
+                Tracing{" "}
+                {currentFile ? currentFile.split(/[/\\]/).pop() : "images"}…
               </span>
               <span className="font-mono text-[12px] text-muted-foreground">
                 {progress}%
@@ -377,7 +378,7 @@ export function TraceToSvg() {
         )}
         {invalidCount > 0 && (
           <p className="mb-3.5 text-[12.5px] text-muted-foreground">
-            {invalidCount} unsupported {invalidCount === 1 ? 'file' : 'files'}{' '}
+            {invalidCount} unsupported {invalidCount === 1 ? "file" : "files"}{" "}
             excluded from export
           </p>
         )}
@@ -386,28 +387,28 @@ export function TraceToSvg() {
           {files.map((file) => (
             <div
               key={file.path}
-              className={`flex items-center gap-1 rounded-[var(--radius-sm)] ${file.path === selectedPath ? 'bg-muted/50 ring-1 ring-border-strong' : ''}`}
+              className={`flex items-center gap-1 rounded-[var(--radius-sm)] ${file.path === selectedPath ? "bg-muted/50 ring-1 ring-border-strong" : ""}`}
             >
               <div className="min-w-0 flex-1">
                 <FileRow
                   file={file}
                   status={statuses(file)}
-                  error={file.status === 'invalid' ? file.error : undefined}
+                  error={file.status === "invalid" ? file.error : undefined}
                 />
               </div>
-              {file.status === 'ready' && (
+              {file.status === "ready" && (
                 <Button
                   size="sm"
-                  variant={file.path === selectedPath ? 'secondary' : 'ghost'}
-                  disabled={phase === 'processing'}
+                  variant={file.path === selectedPath ? "secondary" : "ghost"}
+                  disabled={phase === "processing"}
                   onClick={() => selectFile(file.path)}
                   aria-label={`Select ${file.name}`}
                   aria-pressed={file.path === selectedPath}
                 >
-                  {file.path === selectedPath ? 'Selected' : 'Select'}
+                  {file.path === selectedPath ? "Selected" : "Select"}
                 </Button>
               )}
-              {phase !== 'processing' && (
+              {phase !== "processing" && (
                 <button
                   type="button"
                   aria-label={`Remove ${file.name}`}
@@ -434,10 +435,10 @@ export function TraceToSvg() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={phase === 'processing' || previewing}
+                  disabled={phase === "processing" || previewing}
                   onClick={() => void makePreview()}
                 >
-                  {previewing ? 'Tracing preview…' : 'Preview trace'}
+                  {previewing ? "Tracing preview…" : "Preview trace"}
                 </Button>
               </div>
             </div>
@@ -457,7 +458,7 @@ export function TraceToSvg() {
                 description={
                   activePreview
                     ? `${activePreview.width.toLocaleString()} × ${activePreview.height.toLocaleString()} px`
-                    : 'Generate a preview to compare'
+                    : "Generate a preview to compare"
                 }
               >
                 {activePreview ? (
@@ -469,8 +470,8 @@ export function TraceToSvg() {
                 ) : (
                   <div className="px-4 text-center text-[12.5px] text-muted-foreground">
                     {previewing
-                      ? 'Generating trace preview…'
-                      : 'Select Preview trace to see the result.'}
+                      ? "Generating trace preview…"
+                      : "Select Preview trace to see the result."}
                   </div>
                 )}
               </PreviewCard>
@@ -485,7 +486,7 @@ export function TraceToSvg() {
 
       <aside className="space-y-5 lg:sticky lg:top-20">
         <fieldset
-          disabled={phase === 'processing'}
+          disabled={phase === "processing"}
           className="space-y-5 disabled:opacity-70"
         >
           <div className="space-y-4 rounded-[var(--radius-lg)] border border-border-strong bg-card p-4">
@@ -498,8 +499,8 @@ export function TraceToSvg() {
                 value={settings.colorMode}
                 onChange={(colorMode) => changeSettings({ colorMode })}
                 options={[
-                  { value: 'color', label: 'Color' },
-                  { value: 'binary', label: 'Black & white' },
+                  { value: "color", label: "Color" },
+                  { value: "binary", label: "Black & white" },
                 ]}
               />
             </div>
@@ -512,9 +513,9 @@ export function TraceToSvg() {
                 value={settings.detail}
                 onChange={(detail) => changeSettings({ detail })}
                 options={[
-                  { value: 'low', label: 'Low' },
-                  { value: 'balanced', label: 'Balanced' },
-                  { value: 'high', label: 'High' },
+                  { value: "low", label: "Low" },
+                  { value: "balanced", label: "Balanced" },
+                  { value: "high", label: "High" },
                 ]}
               />
               <p className="mt-2.5 text-[12.5px] leading-relaxed text-muted-foreground">
@@ -535,17 +536,17 @@ export function TraceToSvg() {
           <Button
             variant="primary"
             className="h-11 w-full"
-            disabled={phase === 'processing' || validFiles.length === 0}
+            disabled={phase === "processing" || validFiles.length === 0}
             onClick={trace}
           >
-            {phase === 'processing'
-              ? 'Tracing…'
-              : `Trace ${validFiles.length} ${validFiles.length === 1 ? 'image' : 'images'}`}
+            {phase === "processing"
+              ? "Tracing…"
+              : `Trace ${validFiles.length} ${validFiles.length === 1 ? "image" : "images"}`}
           </Button>
         </fieldset>
       </aside>
     </div>
-  )
+  );
 }
 
 function PreviewCard({
@@ -553,9 +554,9 @@ function PreviewCard({
   description,
   children,
 }: {
-  label: string
-  description: string
-  children: ReactNode
+  label: string;
+  description: string;
+  children: ReactNode;
 }) {
   return (
     <div className="overflow-hidden rounded-[var(--radius)] border border-border bg-card">
@@ -569,13 +570,13 @@ function PreviewCard({
         {children}
       </div>
     </div>
-  )
+  );
 }
 
 export const traceToSvgDefinition: ToolDefinition = {
-  id: 'trace',
-  name: 'Trace to SVG',
-  description: 'Convert raster images into scalable SVG artwork.',
+  id: "trace",
+  name: "Trace to SVG",
+  description: "Convert raster images into scalable SVG artwork.",
   icon: TraceIcon,
   component: TraceToSvg,
-}
+};

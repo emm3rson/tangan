@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Button, Checkbox, ProgressBar, cx } from '@/components/ui'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Button, Checkbox, ProgressBar, cx } from "@/components/ui";
 import {
   AlertIcon,
   ChevronDown,
@@ -8,277 +8,280 @@ import {
   ImageIcon,
   LogoPackIcon,
   RotateCcwIcon,
-} from '@/components/ui/icons'
-import { Completion } from '@/components/processing/Completion'
+} from "@/components/ui/icons";
+import { Completion } from "@/components/processing/Completion";
 import {
   DropZone,
   ExportLocation,
   SectionLabel,
   formatBytes,
   toAssetUrl,
-} from '@/components/workspace'
+} from "@/components/workspace";
 import {
   desktop,
   type GenerateLogoPackResult,
   type InputFile,
   type LogoAssetDefinition,
-} from '@/services/tauri'
-import { useSettings } from '@/app/providers/SettingsProvider'
-import type { ToolDefinition } from '../types'
-import { getErrorMessage } from '../shared/file-utils'
+} from "@/services/tauri";
+import { useSettings } from "@/app/providers/SettingsProvider";
+import type { ToolDefinition } from "../types";
+import { getErrorMessage } from "../shared/file-utils";
 
 const FALLBACK_PRESETS: LogoAssetDefinition[] = [
   {
-    id: 'favicon-ico',
-    filename: 'favicon.ico',
+    id: "favicon-ico",
+    filename: "favicon.ico",
     width: 0,
     height: 0,
-    format: 'ico',
+    format: "ico",
     defaultEnabled: true,
   },
   {
-    id: 'favicon-16',
-    filename: 'favicon-16x16.png',
+    id: "favicon-16",
+    filename: "favicon-16x16.png",
     width: 16,
     height: 16,
-    format: 'png',
+    format: "png",
     defaultEnabled: true,
   },
   {
-    id: 'favicon-32',
-    filename: 'favicon-32x32.png',
+    id: "favicon-32",
+    filename: "favicon-32x32.png",
     width: 32,
     height: 32,
-    format: 'png',
+    format: "png",
     defaultEnabled: true,
   },
   {
-    id: 'apple-touch',
-    filename: 'apple-touch-icon.png',
+    id: "apple-touch",
+    filename: "apple-touch-icon.png",
     width: 180,
     height: 180,
-    format: 'png',
+    format: "png",
     defaultEnabled: true,
   },
   {
-    id: 'icon-192',
-    filename: 'icon-192.png',
+    id: "icon-192",
+    filename: "icon-192.png",
     width: 192,
     height: 192,
-    format: 'png',
+    format: "png",
     defaultEnabled: true,
   },
   {
-    id: 'icon-512',
-    filename: 'icon-512.png',
+    id: "icon-512",
+    filename: "icon-512.png",
     width: 512,
     height: 512,
-    format: 'png',
+    format: "png",
     defaultEnabled: true,
   },
-]
+];
 
-type AssetRow = { id: string; file: string; size: string; on: boolean }
+type AssetRow = { id: string; file: string; size: string; on: boolean };
 
 const toAssetRow = (preset: LogoAssetDefinition): AssetRow => ({
   id: preset.id,
   file: preset.filename,
   size:
-    preset.format === 'ico'
-      ? 'multi-res'
+    preset.format === "ico"
+      ? "multi-res"
       : `${preset.width} × ${preset.height}`,
   on: preset.defaultEnabled,
-})
+});
 
 const snippet = `<link rel="icon" href="/favicon.ico" sizes="any" />
 <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-<link rel="manifest" href="/site.webmanifest" />`
+<link rel="manifest" href="/site.webmanifest" />`;
 
-type Phase = 'empty' | 'invalid' | 'valid' | 'processing' | 'done'
-type InvalidReason = 'unsupported' | 'non-square' | 'too-small'
+type Phase = "empty" | "invalid" | "valid" | "processing" | "done";
+type InvalidReason = "unsupported" | "non-square" | "too-small";
 
 const invalidCopy: Record<
   InvalidReason,
   { title: string; body: (source: InputFile) => ReactNode; action: string }
 > = {
   unsupported: {
-    title: 'This file is not a supported image',
+    title: "This file is not a supported image",
     body: (source) => (
       <>
-        <span className="font-mono">{source.name}</span> is not a PNG, JPG,
-        WebP or SVG image{source.error ? `: ${source.error}` : '.'}
+        <span className="font-mono">{source.name}</span> is not a PNG, JPG, WebP
+        or SVG image{source.error ? `: ${source.error}` : "."}
       </>
     ),
-    action: 'Choose an image',
+    action: "Choose an image",
   },
-  'non-square': {
-    title: 'Source must be square',
+  "non-square": {
+    title: "Source must be square",
     body: (source) => (
       <>
-        <span className="font-mono">{source.name}</span> is{' '}
+        <span className="font-mono">{source.name}</span> is{" "}
         <span className="font-mono font-medium">
           {source.width} × {source.height}
         </span>
         . Cropping is not applied automatically in V1.
       </>
     ),
-    action: 'Choose a square image',
+    action: "Choose a square image",
   },
-  'too-small': {
-    title: 'Source is too small',
+  "too-small": {
+    title: "Source is too small",
     body: (source) => (
       <>
-        <span className="font-mono">{source.name}</span> is only{' '}
+        <span className="font-mono">{source.name}</span> is only{" "}
         <span className="font-mono font-medium">
           {source.width} × {source.height}
         </span>
         . Use a source at least 512 × 512 px.
       </>
     ),
-    action: 'Choose a larger image',
+    action: "Choose a larger image",
   },
-}
+};
 
 export function WebLogoPack() {
-  const { exportPath, chooseExportPath, tool, setToolPrefs } = useSettings()
-  const [phase, setPhase] = useState<Phase>('empty')
-  const [source, setSource] = useState<InputFile>()
-  const [previewError, setPreviewError] = useState(false)
+  const { exportPath, chooseExportPath, tool, setToolPrefs } = useSettings();
+  const [phase, setPhase] = useState<Phase>("empty");
+  const [source, setSource] = useState<InputFile>();
+  const [previewError, setPreviewError] = useState(false);
   const [invalidReason, setInvalidReason] =
-    useState<InvalidReason>('non-square')
+    useState<InvalidReason>("non-square");
   const [presets, setPresets] =
-    useState<LogoAssetDefinition[]>(FALLBACK_PRESETS)
-  const [selectedOverride, setSelectedOverride] = useState<string[]>()
-  const savedAssets = tool.webLogoPack?.selectedAssets
+    useState<LogoAssetDefinition[]>(FALLBACK_PRESETS);
+  const [selectedOverride, setSelectedOverride] = useState<string[]>();
+  const savedAssets = tool.webLogoPack?.selectedAssets;
   const assets = useMemo<AssetRow[]>(() => {
     const savedSet =
       selectedOverride !== undefined
         ? new Set(selectedOverride)
         : savedAssets && savedAssets.length > 0
           ? new Set(savedAssets)
-          : null
+          : null;
     return presets.map((preset) => ({
       ...toAssetRow(preset),
       on: savedSet ? savedSet.has(preset.id) : preset.defaultEnabled,
-    }))
-  }, [presets, savedAssets, selectedOverride])
-  const [progress, setProgress] = useState(0)
-  const [result, setResult] = useState<GenerateLogoPackResult>()
-  const [error, setError] = useState<string>()
-  const [snippetOpen, setSnippetOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const intakeGenerationRef = useRef(0)
-  const phaseRef = useRef<Phase>('empty')
+    }));
+  }, [presets, savedAssets, selectedOverride]);
+  const [progress, setProgress] = useState(0);
+  const [result, setResult] = useState<GenerateLogoPackResult>();
+  const [error, setError] = useState<string>();
+  const [snippetOpen, setSnippetOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const intakeGenerationRef = useRef(0);
+  const phaseRef = useRef<Phase>("empty");
 
   const updatePhase = (next: Phase) => {
-    phaseRef.current = next
-    setPhase(next)
-  }
+    phaseRef.current = next;
+    setPhase(next);
+  };
   const intakeIsActive = () =>
-    phaseRef.current !== 'processing' && phaseRef.current !== 'done'
+    phaseRef.current !== "processing" && phaseRef.current !== "done";
 
   const persistAssets = (next: AssetRow[]) => {
-    const nextIds = next.filter((asset) => asset.on).map((asset) => asset.id)
-    setSelectedOverride(nextIds)
-    setToolPrefs('webLogoPack', { selectedAssets: nextIds })
-  }
+    const nextIds = next.filter((asset) => asset.on).map((asset) => asset.id);
+    setSelectedOverride(nextIds);
+    setToolPrefs("webLogoPack", { selectedAssets: nextIds });
+  };
 
-  const selected = assets.filter((asset) => asset.on)
+  const selected = assets.filter((asset) => asset.on);
 
   useEffect(() => {
-    let active = true
+    let active = true;
     desktop
       .getLogoPresets()
       .then((list) => {
-        if (active && list.length > 0) setPresets(list)
+        if (active && list.length > 0) setPresets(list);
       })
-      .catch(() => {})
+      .catch(() => {});
     return () => {
-      active = false
-    }
-  }, [])
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
-    }
-  }, [])
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const load = async (paths?: string[]) => {
-    if (!intakeIsActive()) return
-    const intakeGeneration = intakeGenerationRef.current
+    if (!intakeIsActive()) return;
+    const intakeGeneration = intakeGenerationRef.current;
     try {
-      const selectedFiles = paths ?? (await desktop.pickFiles('logo'))
+      const selectedFiles = paths ?? (await desktop.pickFiles("logo"));
       if (
         selectedFiles.length === 0 ||
         intakeGeneration !== intakeGenerationRef.current ||
         !intakeIsActive()
       )
-        return
-      const inspected = await desktop.inspectFiles(selectedFiles)
+        return;
+      const inspected = await desktop.inspectFiles(selectedFiles);
       if (intakeGeneration !== intakeGenerationRef.current || !intakeIsActive())
-        return
-      const [file] = inspected
+        return;
+      const [file] = inspected;
       if (!file) {
-        setError('Could not inspect the selected file.')
-        return
+        setError("Could not inspect the selected file.");
+        return;
       }
-      setSource(file)
-      setPreviewError(false)
-      const isSvg = file.extension.toLowerCase() === 'svg'
-      if (file.status === 'invalid') {
-        setInvalidReason('unsupported')
-        updatePhase('invalid')
-        return
+      setSource(file);
+      setPreviewError(false);
+      const isSvg = file.extension.toLowerCase() === "svg";
+      if (file.status === "invalid") {
+        setInvalidReason("unsupported");
+        updatePhase("invalid");
+        return;
       }
       if (!isSvg && file.width !== file.height) {
-        setInvalidReason('non-square')
-        updatePhase('invalid')
-        return
+        setInvalidReason("non-square");
+        updatePhase("invalid");
+        return;
       }
       if (!isSvg && file.width < 512) {
-        setInvalidReason('too-small')
-        updatePhase('invalid')
-        return
+        setInvalidReason("too-small");
+        updatePhase("invalid");
+        return;
       }
-      setError(undefined)
-      updatePhase('valid')
+      setError(undefined);
+      updatePhase("valid");
     } catch (e) {
-      if (intakeGeneration === intakeGenerationRef.current && intakeIsActive()) {
-        setError(getErrorMessage(e))
+      if (
+        intakeGeneration === intakeGenerationRef.current &&
+        intakeIsActive()
+      ) {
+        setError(getErrorMessage(e));
       }
     }
-  }
+  };
 
   const reset = () => {
-    intakeGenerationRef.current += 1
-    updatePhase('empty')
-    setSource(undefined)
-    setPreviewError(false)
-    setSelectedOverride(undefined)
-    setProgress(0)
-    setResult(undefined)
-    setError(undefined)
-  }
+    intakeGenerationRef.current += 1;
+    updatePhase("empty");
+    setSource(undefined);
+    setPreviewError(false);
+    setSelectedOverride(undefined);
+    setProgress(0);
+    setResult(undefined);
+    setError(undefined);
+  };
 
   const generate = async () => {
-    if (!source) return
-    const destination = exportPath || (await chooseExportPath())
-    if (!destination) return
-    setError(undefined)
-    updatePhase('processing')
-    setProgress(0)
+    if (!source) return;
+    const destination = exportPath || (await chooseExportPath());
+    if (!destination) return;
+    setError(undefined);
+    updatePhase("processing");
+    setProgress(0);
 
     const onProgress = ({
       completed,
       total,
     }: {
-      completed: number
-      total: number
-    }) => setProgress(total > 0 ? Math.round((completed / total) * 100) : 0)
+      completed: number;
+      total: number;
+    }) => setProgress(total > 0 ? Math.round((completed / total) * 100) : 0);
 
     try {
       const next = await desktop.generateLogoPack(
@@ -287,20 +290,20 @@ export function WebLogoPack() {
           outputDirectory: destination,
           assetIds: selected.map((asset) => asset.id),
         },
-        onProgress
-      )
-      setResult(next)
-      updatePhase('done')
+        onProgress,
+      );
+      setResult(next);
+      updatePhase("done");
     } catch (e) {
-      updatePhase('valid')
-      setError(getErrorMessage(e))
+      updatePhase("valid");
+      setError(getErrorMessage(e));
     }
-  }
+  };
 
   const previewUrl =
-    source && !previewError ? toAssetUrl(source.path) : undefined
+    source && !previewError ? toAssetUrl(source.path) : undefined;
 
-  if (phase === 'empty') {
+  if (phase === "empty") {
     return (
       <div className="mx-auto max-w-[560px] pt-6">
         {error && (
@@ -315,18 +318,19 @@ export function WebLogoPack() {
           onAdd={load}
           hint={
             <>
-              Use a high-resolution{' '}
-              <span className="text-foreground font-medium">square</span> logo or
-              icon (at least 512 × 512 px for raster, or vector SVG). Transparent PNG or SVG works best.
+              Use a high-resolution{" "}
+              <span className="text-foreground font-medium">square</span> logo
+              or icon (at least 512 × 512 px for raster, or vector SVG).
+              Transparent PNG or SVG works best.
             </>
           }
         />
       </div>
-    )
+    );
   }
 
-  if (phase === 'invalid' && source) {
-    const copy = invalidCopy[invalidReason]
+  if (phase === "invalid" && source) {
+    const copy = invalidCopy[invalidReason];
     return (
       <div className="mx-auto max-w-[560px] pt-6">
         <div className="rounded-[var(--radius-lg)] border border-danger/30 bg-danger-surface/50 p-5">
@@ -354,16 +358,16 @@ export function WebLogoPack() {
           </Button>
         </div>
       </div>
-    )
+    );
   }
 
-  if (phase === 'done' && result) {
-    const isAllFailed = result.batch.succeeded === 0
-    const isPartial = result.batch.succeeded > 0 && result.batch.failed > 0
-    const status = isAllFailed ? 'error' : isPartial ? 'warning' : 'success'
+  if (phase === "done" && result) {
+    const isAllFailed = result.batch.succeeded === 0;
+    const isPartial = result.batch.succeeded > 0 && result.batch.failed > 0;
+    const status = isAllFailed ? "error" : isPartial ? "warning" : "success";
     const headline = isAllFailed
-      ? 'No assets generated'
-      : `${result.batch.succeeded} assets generated`
+      ? "No assets generated"
+      : `${result.batch.succeeded} assets generated`;
 
     return (
       <div className="mx-auto max-w-[760px]">
@@ -373,7 +377,7 @@ export function WebLogoPack() {
           metrics={
             !isAllFailed ? (
               <p className="font-mono text-[13px] text-muted-foreground">
-                Saved to{' '}
+                Saved to{" "}
                 <span className="text-foreground font-medium">
                   {result.packDirectory}
                 </span>
@@ -402,18 +406,18 @@ export function WebLogoPack() {
                 <Button
                   icon={<CopyIcon size={15} />}
                   onClick={async () => {
-                    await navigator.clipboard?.writeText(snippet)
-                    setCopied(true)
+                    await navigator.clipboard?.writeText(snippet);
+                    setCopied(true);
                     if (copyTimerRef.current !== null) {
-                      clearTimeout(copyTimerRef.current)
+                      clearTimeout(copyTimerRef.current);
                     }
                     copyTimerRef.current = setTimeout(() => {
-                      copyTimerRef.current = null
-                      setCopied(false)
-                    }, 1600)
+                      copyTimerRef.current = null;
+                      setCopied(false);
+                    }, 1600);
                   }}
                 >
-                  {copied ? 'Copied' : 'Copy snippet'}
+                  {copied ? "Copied" : "Copy snippet"}
                 </Button>
                 <Button
                   variant="ghost"
@@ -426,44 +430,46 @@ export function WebLogoPack() {
             )
           }
         >
-          {!isAllFailed && <div className="mt-6 rounded-[var(--radius)] border border-border bg-card/60 overflow-hidden">
-            <button
-              type="button"
-              aria-expanded={snippetOpen}
-              onClick={() => setSnippetOpen(!snippetOpen)}
-              className="flex w-full items-center justify-between px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            >
-              <span className="text-[13px] font-medium">
-                Integration snippet
-              </span>
-              <ChevronDown
-                size={16}
+          {!isAllFailed && (
+            <div className="mt-6 rounded-[var(--radius)] border border-border bg-card/60 overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={snippetOpen}
+                onClick={() => setSnippetOpen(!snippetOpen)}
+                className="flex w-full items-center justify-between px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <span className="text-[13px] font-medium">
+                  Integration snippet
+                </span>
+                <ChevronDown
+                  size={16}
+                  className={cx(
+                    "text-muted-foreground transition-transform duration-200",
+                    snippetOpen && "rotate-180",
+                  )}
+                />
+              </button>
+              <div
                 className={cx(
-                  'text-muted-foreground transition-transform duration-200',
-                  snippetOpen && 'rotate-180'
+                  "grid transition-[grid-template-rows] duration-200",
+                  snippetOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
                 )}
-              />
-            </button>
-            <div
-              className={cx(
-                'grid transition-[grid-template-rows] duration-200',
-                snippetOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
-              )}
-            >
-              <div className="overflow-hidden">
-                <pre className="px-3.5 pb-4 pt-3 border-t border-border font-mono text-[12px] leading-relaxed text-muted-foreground overflow-x-auto">
-                  <code>{snippet}</code>
-                </pre>
+              >
+                <div className="overflow-hidden">
+                  <pre className="px-3.5 pb-4 pt-3 border-t border-border font-mono text-[12px] leading-relaxed text-muted-foreground overflow-x-auto">
+                    <code>{snippet}</code>
+                  </pre>
+                </div>
               </div>
             </div>
-          </div>}
+          )}
         </Completion>
       </div>
-    )
+    );
   }
 
-  if (!source) return null
-  const processing = phase === 'processing'
+  if (!source) return null;
+  const processing = phase === "processing";
 
   return (
     <div className="mx-auto grid max-w-[860px] gap-6 md:grid-cols-[240px_minmax(0,1fr)] md:items-start">
@@ -481,7 +487,9 @@ export function WebLogoPack() {
             ) : (
               <div className="text-center text-muted-foreground">
                 <ImageIcon size={28} className="mx-auto mb-1 opacity-70" />
-                <span className="font-mono text-[10.5px]">preview unavailable</span>
+                <span className="font-mono text-[10.5px]">
+                  preview unavailable
+                </span>
               </div>
             )}
           </div>
@@ -493,7 +501,8 @@ export function WebLogoPack() {
             <p className="font-mono text-[11.5px] text-muted-foreground mt-0.5 tabular-nums">
               {source.width > 0 && source.height > 0 ? (
                 <>
-                  {source.width.toLocaleString()} × {source.height.toLocaleString()}
+                  {source.width.toLocaleString()} ×{" "}
+                  {source.height.toLocaleString()}
                   <span className="text-border-strong mx-1.5">·</span>
                 </>
               ) : null}
@@ -518,7 +527,12 @@ export function WebLogoPack() {
 
       <section>
         {processing ? (
-          <div className="mb-3.5" role="status" aria-live="polite" aria-busy="true">
+          <div
+            className="mb-3.5"
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+          >
             <div className="flex items-center justify-between mb-2">
               <span className="text-[13.5px] font-medium">
                 Generating assets…
@@ -538,17 +552,17 @@ export function WebLogoPack() {
                     assets.map((asset) => ({
                       ...asset,
                       on: selected.length < assets.length,
-                    }))
+                    })),
                   )
                 }
                 className={cx(
-                  'rounded-[var(--radius-sm)] px-2 py-1 text-[12px] font-medium transition-colors',
+                  "rounded-[var(--radius-sm)] px-2 py-1 text-[12px] font-medium transition-colors",
                   selected.length < assets.length
-                    ? 'text-muted-foreground hover:bg-muted hover:text-foreground'
-                    : 'text-muted-foreground hover:text-danger hover:bg-danger-surface'
+                    ? "text-muted-foreground hover:bg-muted hover:text-foreground"
+                    : "text-muted-foreground hover:text-danger hover:bg-danger-surface",
                 )}
               >
-                {selected.length < assets.length ? 'Select all' : 'Clear all'}
+                {selected.length < assets.length ? "Select all" : "Clear all"}
               </button>
             }
           >
@@ -570,16 +584,18 @@ export function WebLogoPack() {
             <label
               key={asset.id}
               className={cx(
-                'flex items-center gap-3 px-3.5 py-2.5 transition-colors cursor-pointer',
-                !processing && 'hover:bg-muted/50',
-                !asset.on && 'opacity-55'
+                "flex items-center gap-3 px-3.5 py-2.5 transition-colors cursor-pointer",
+                !processing && "hover:bg-muted/50",
+                !asset.on && "opacity-55",
               )}
             >
               <Checkbox
                 checked={asset.on}
                 onChange={(on) =>
                   persistAssets(
-                    assets.map((item, i) => (i === index ? { ...item, on } : item))
+                    assets.map((item, i) =>
+                      i === index ? { ...item, on } : item,
+                    ),
                   )
                 }
               />
@@ -600,19 +616,19 @@ export function WebLogoPack() {
             onClick={generate}
           >
             {processing
-              ? 'Generating…'
-              : `Generate ${selected.length} ${selected.length === 1 ? 'asset' : 'assets'}`}
+              ? "Generating…"
+              : `Generate ${selected.length} ${selected.length === 1 ? "asset" : "assets"}`}
           </Button>
         </div>
       </section>
     </div>
-  )
+  );
 }
 
 export const webLogoPackDefinition: ToolDefinition = {
-  id: 'logo',
-  name: 'Generate Logo Pack',
-  description: 'Create favicons and app icons from a single logo.',
+  id: "logo",
+  name: "Generate Logo Pack",
+  description: "Create favicons and app icons from a single logo.",
   icon: LogoPackIcon,
   component: WebLogoPack,
-}
+};

@@ -1,4 +1,4 @@
-@import 'tailwindcss';
+@import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -66,8 +66,8 @@
   --color-warning-surface: var(--warning-surface);
   --color-danger: var(--danger);
   --color-danger-surface: var(--danger-surface);
-  --font-sans: 'Inter Variable', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
 * {
@@ -93,7 +93,9 @@ body {
   min-height: 100vh;
   background: var(--background);
   color: var(--foreground);
-  font-feature-settings: 'cv05' 1, 'ss01' 1;
+  font-feature-settings:
+    "cv05" 1,
+    "ss01" 1;
 }
 
 button,
@@ -117,5 +119,9 @@ button {
     linear-gradient(45deg, transparent 75%, var(--muted) 75%),
     linear-gradient(-45deg, transparent 75%, var(--muted) 75%);
   background-size: 10px 10px;
-  background-position: 0 0, 0 5px, 5px -5px, -5px 0px;
+  background-position:
+    0 0,
+    0 5px,
+    5px -5px,
+    -5px 0px;
 }

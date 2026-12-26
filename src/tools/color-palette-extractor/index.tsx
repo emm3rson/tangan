@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { Button, Segmented, cx } from '@/components/ui'
+import { useEffect, useRef, useState } from "react";
+import { Button, Segmented, cx } from "@/components/ui";
 import {
   AlertIcon,
   ArrowDown,
@@ -13,13 +13,13 @@ import {
   PlusIcon,
   SpinnerIcon,
   XIcon,
-} from '@/components/ui/icons'
+} from "@/components/ui/icons";
 import {
   DropZone,
   ExportLocation,
   SectionLabel,
   formatBytes,
-} from '@/components/workspace'
+} from "@/components/workspace";
 import {
   desktop,
   type ExtractColorPaletteResult,
@@ -27,324 +27,344 @@ import {
   type PaletteColor,
   type PaletteExportFormat,
   type RgbColor,
-} from '@/services/tauri'
-import { useSettings } from '@/app/providers/SettingsProvider'
-import type { ToolDefinition } from '../types'
-import { getErrorMessage } from '../shared/file-utils'
-import { clamp, hexToRgb, hslString, hslToRgb, rgbString, rgbToHex, rgbToHsl } from './colors'
+} from "@/services/tauri";
+import { useSettings } from "@/app/providers/SettingsProvider";
+import type { ToolDefinition } from "../types";
+import { getErrorMessage } from "../shared/file-utils";
+import {
+  clamp,
+  hexToRgb,
+  hslString,
+  hslToRgb,
+  rgbString,
+  rgbToHex,
+  rgbToHsl,
+} from "./colors";
 import {
   clientToNormalized,
   computeContentRect,
   sampleNeighborhood,
   type ImageBuffer,
-} from './sampling'
-import { colorsEqual, usePaletteSession } from './usePaletteSession'
+} from "./sampling";
+import { colorsEqual, usePaletteSession } from "./usePaletteSession";
 
-const MIN_COLORS = 3
-const MAX_COLORS = 12
-const DEFAULT_COLORS = 6
+const MIN_COLORS = 3;
+const MAX_COLORS = 12;
+const DEFAULT_COLORS = 6;
 
-type Phase = 'empty' | 'invalid' | 'extracting' | 'editing' | 'error'
-type InvalidReason = 'multiple' | 'unsupported'
+type Phase = "empty" | "invalid" | "extracting" | "editing" | "error";
+type InvalidReason = "multiple" | "unsupported";
 
-function getContrastColor(rgb: { r: number; g: number; b: number }): '#000000' | '#FFFFFF' {
-  const yiq = (rgb.r * 299 + rgb.g * 587 + rgb.b * 114) / 1000
-  return yiq >= 145 ? '#000000' : '#FFFFFF'
+function getContrastColor(rgb: {
+  r: number;
+  g: number;
+  b: number;
+}): "#000000" | "#FFFFFF" {
+  const yiq = (rgb.r * 299 + rgb.g * 587 + rgb.b * 114) / 1000;
+  return yiq >= 145 ? "#000000" : "#FFFFFF";
 }
 
 export function ColorPaletteExtractor() {
-  const { exportPath, chooseExportPath } = useSettings()
-  const [phase, setPhase] = useState<Phase>('empty')
-  const [source, setSource] = useState<InputFile>()
-  const [result, setResult] = useState<ExtractColorPaletteResult>()
-  const [error, setError] = useState<string>()
-  const [invalidReason, setInvalidReason] = useState<InvalidReason>('unsupported')
-  const [reExtracting, setReExtracting] = useState(false)
-  const [exporting, setExporting] = useState(false)
-  const [exportFormat, setExportFormat] = useState<PaletteExportFormat>('png')
-  const [exportedPath, setExportedPath] = useState<string>()
-  const [copied, setCopied] = useState<string | null>(null)
-  const [adding, setAdding] = useState(false)
-  const [selected, setSelected] = useState(0)
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
-  const [box, setBox] = useState({ w: 0, h: 0 })
+  const { exportPath, chooseExportPath } = useSettings();
+  const [phase, setPhase] = useState<Phase>("empty");
+  const [source, setSource] = useState<InputFile>();
+  const [result, setResult] = useState<ExtractColorPaletteResult>();
+  const [error, setError] = useState<string>();
+  const [invalidReason, setInvalidReason] =
+    useState<InvalidReason>("unsupported");
+  const [reExtracting, setReExtracting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportFormat, setExportFormat] = useState<PaletteExportFormat>("png");
+  const [exportedPath, setExportedPath] = useState<string>();
+  const [copied, setCopied] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [selected, setSelected] = useState(0);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
   const [hoverLoupe, setHoverLoupe] = useState<{
-    x: number
-    y: number
-    hex: string
-    rgb: { r: number; g: number; b: number }
-  } | null>(null)
+    x: number;
+    y: number;
+    hex: string;
+    rgb: { r: number; g: number; b: number };
+  } | null>(null);
 
   // Draft states for live multi-format editing
-  const [hexDraft, setHexDraft] = useState('')
-  const [hexError, setHexError] = useState(false)
-  const [rDraft, setRDraft] = useState('')
-  const [gDraft, setGDraft] = useState('')
-  const [bDraft, setBDraft] = useState('')
-  const [hDraft, setHDraft] = useState('')
-  const [sDraft, setSDraft] = useState('')
-  const [lDraft, setLDraft] = useState('')
+  const [hexDraft, setHexDraft] = useState("");
+  const [hexError, setHexError] = useState(false);
+  const [rDraft, setRDraft] = useState("");
+  const [gDraft, setGDraft] = useState("");
+  const [bDraft, setBDraft] = useState("");
+  const [hDraft, setHDraft] = useState("");
+  const [sDraft, setSDraft] = useState("");
+  const [lDraft, setLDraft] = useState("");
 
-  const [session, dispatch] = usePaletteSession()
-  const colors = session.present
+  const [session, dispatch] = usePaletteSession();
+  const colors = session.present;
 
-  const previewRef = useRef<HTMLDivElement>(null)
-  const bufferRef = useRef<ImageBuffer | null>(null)
-  const dragStartRef = useRef<PaletteColor[]>([])
-  const draggingRef = useRef<number | null>(null)
-  const lastRequestedCountRef = useRef(DEFAULT_COLORS)
-  const extractRequestRef = useRef(0)
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const previewRef = useRef<HTMLDivElement>(null);
+  const bufferRef = useRef<ImageBuffer | null>(null);
+  const dragStartRef = useRef<PaletteColor[]>([]);
+  const draggingRef = useRef<number | null>(null);
+  const lastRequestedCountRef = useRef(DEFAULT_COLORS);
+  const extractRequestRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
-    }
-  }, [])
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
-  const selectedIndex = colors.length === 0 ? 0 : Math.min(selected, colors.length - 1)
-  const selectedColor = colors[selectedIndex]
+  const selectedIndex =
+    colors.length === 0 ? 0 : Math.min(selected, colors.length - 1);
+  const selectedColor = colors[selectedIndex];
 
   // Decode the bounded preview into an offscreen canvas once per extraction.
   useEffect(() => {
-    if (!result) return
-    let cancelled = false
-    bufferRef.current = null
-    const img = new Image()
+    if (!result) return;
+    let cancelled = false;
+    bufferRef.current = null;
+    const img = new Image();
     img.onload = () => {
-      if (cancelled) return
+      if (cancelled) return;
       try {
-        const canvas = document.createElement('canvas')
-        canvas.width = img.naturalWidth
-        canvas.height = img.naturalHeight
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return
-        ctx.drawImage(img, 0, 0)
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0);
         bufferRef.current = {
           data: ctx.getImageData(0, 0, canvas.width, canvas.height).data,
           width: canvas.width,
           height: canvas.height,
-        }
+        };
       } catch {
-        bufferRef.current = null
+        bufferRef.current = null;
       }
-    }
+    };
     img.onerror = () => {
-      bufferRef.current = null
-    }
-    img.src = `data:image/png;base64,${result.previewBase64}`
+      bufferRef.current = null;
+    };
+    img.src = `data:image/png;base64,${result.previewBase64}`;
     return () => {
-      cancelled = true
-    }
-  }, [result])
+      cancelled = true;
+    };
+  }, [result]);
 
   useEffect(() => {
-    const el = previewRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
+    const el = previewRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver((entries) => {
-      const rect = entries[0].contentRect
-      setBox({ w: rect.width, h: rect.height })
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [phase])
+      const rect = entries[0].contentRect;
+      setBox({ w: rect.width, h: rect.height });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [phase]);
 
   useEffect(() => {
-    if (!adding) return
+    if (!adding) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setAdding(false)
-        setHoverLoupe(null)
+      if (event.key === "Escape") {
+        setAdding(false);
+        setHoverLoupe(null);
       }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [adding])
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [adding]);
 
   // Sync draft states when selectedColor changes
   useEffect(() => {
     if (!selectedColor) {
-      setHexDraft('')
-      setHexError(false)
-      setRDraft('')
-      setGDraft('')
-      setBDraft('')
-      setHDraft('')
-      setSDraft('')
-      setLDraft('')
-      return
+      setHexDraft("");
+      setHexError(false);
+      setRDraft("");
+      setGDraft("");
+      setBDraft("");
+      setHDraft("");
+      setSDraft("");
+      setLDraft("");
+      return;
     }
-    const hex = rgbToHex(selectedColor)
-    const { h, s, l } = rgbToHsl(selectedColor)
-    setHexDraft(hex)
-    setHexError(false)
-    setRDraft(String(Math.round(selectedColor.r)))
-    setGDraft(String(Math.round(selectedColor.g)))
-    setBDraft(String(Math.round(selectedColor.b)))
-    setHDraft(String(h))
-    setSDraft(String(s))
-    setLDraft(String(l))
-  }, [selectedColor])
+    const hex = rgbToHex(selectedColor);
+    const { h, s, l } = rgbToHsl(selectedColor);
+    setHexDraft(hex);
+    setHexError(false);
+    setRDraft(String(Math.round(selectedColor.r)));
+    setGDraft(String(Math.round(selectedColor.g)));
+    setBDraft(String(Math.round(selectedColor.b)));
+    setHDraft(String(h));
+    setSDraft(String(s));
+    setLDraft(String(l));
+  }, [selectedColor]);
 
   useEffect(() => {
-    setExportedPath(undefined)
-    setError(undefined)
-  }, [colors])
+    setExportedPath(undefined);
+    setError(undefined);
+  }, [colors]);
 
   const runExtract = async (file: InputFile, count: number) => {
-    const requestId = ++extractRequestRef.current
-    lastRequestedCountRef.current = count
-    setError(undefined)
-    setPhase('extracting')
+    const requestId = ++extractRequestRef.current;
+    lastRequestedCountRef.current = count;
+    setError(undefined);
+    setPhase("extracting");
     try {
       const next = await desktop.extractColorPalette({
         sourcePath: file.path,
         targetCount: count,
-      })
-      if (requestId !== extractRequestRef.current) return
-      setResult(next)
-      dispatch({ type: 'replace', colors: next.colors })
-      setSelected(0)
-      setAdding(false)
-      setHoverLoupe(null)
-      setExportedPath(undefined)
-      setPhase('editing')
+      });
+      if (requestId !== extractRequestRef.current) return;
+      setResult(next);
+      dispatch({ type: "replace", colors: next.colors });
+      setSelected(0);
+      setAdding(false);
+      setHoverLoupe(null);
+      setExportedPath(undefined);
+      setPhase("editing");
     } catch (e) {
-      if (requestId !== extractRequestRef.current) return
-      setError(getErrorMessage(e))
-      setPhase('error')
+      if (requestId !== extractRequestRef.current) return;
+      setError(getErrorMessage(e));
+      setPhase("error");
     }
-  }
+  };
 
   const load = async (paths?: string[], count?: number) => {
-    const target = count ?? DEFAULT_COLORS
+    const target = count ?? DEFAULT_COLORS;
     try {
-      const selectedFiles = paths ?? (await desktop.pickFiles('palette'))
-      if (selectedFiles.length === 0) return
+      const selectedFiles = paths ?? (await desktop.pickFiles("palette"));
+      if (selectedFiles.length === 0) return;
       if (selectedFiles.length > 1) {
-        extractRequestRef.current += 1
-        setSource(undefined)
-        setResult(undefined)
-        setInvalidReason('multiple')
-        setPhase('invalid')
-        return
+        extractRequestRef.current += 1;
+        setSource(undefined);
+        setResult(undefined);
+        setInvalidReason("multiple");
+        setPhase("invalid");
+        return;
       }
-      const [file] = await desktop.inspectFiles(selectedFiles)
+      const [file] = await desktop.inspectFiles(selectedFiles);
       if (!file) {
-        setError('Could not inspect the selected file.')
-        setPhase('error')
-        return
+        setError("Could not inspect the selected file.");
+        setPhase("error");
+        return;
       }
-      setSource(file)
-      if (file.status === 'invalid') {
-        extractRequestRef.current += 1
-        setResult(undefined)
-        setInvalidReason('unsupported')
-        setPhase('invalid')
-        return
+      setSource(file);
+      if (file.status === "invalid") {
+        extractRequestRef.current += 1;
+        setResult(undefined);
+        setInvalidReason("unsupported");
+        setPhase("invalid");
+        return;
       }
-      await runExtract(file, target)
+      await runExtract(file, target);
     } catch (e) {
-      setError(getErrorMessage(e))
-      setPhase('error')
+      setError(getErrorMessage(e));
+      setPhase("error");
     }
-  }
+  };
 
   const resetAll = () => {
-    extractRequestRef.current += 1
-    setPhase('empty')
-    setSource(undefined)
-    setResult(undefined)
-    setError(undefined)
-    setReExtracting(false)
-    setExporting(false)
-    setExportFormat('png')
-    setExportedPath(undefined)
-    setAdding(false)
-    setHoverLoupe(null)
-    setSelected(0)
-    setHoveredIndex(null)
-    dispatch({ type: 'replace', colors: [] })
-  }
+    extractRequestRef.current += 1;
+    setPhase("empty");
+    setSource(undefined);
+    setResult(undefined);
+    setError(undefined);
+    setReExtracting(false);
+    setExporting(false);
+    setExportFormat("png");
+    setExportedPath(undefined);
+    setAdding(false);
+    setHoverLoupe(null);
+    setSelected(0);
+    setHoveredIndex(null);
+    dispatch({ type: "replace", colors: [] });
+  };
 
   const replaceImage = () => {
-    extractRequestRef.current += 1
-    setPhase('empty')
-    setSource(undefined)
-    setResult(undefined)
-    setError(undefined)
-    setReExtracting(false)
-    setExportFormat('png')
-    setExportedPath(undefined)
-    setAdding(false)
-    setHoverLoupe(null)
-    setSelected(0)
-    setHoveredIndex(null)
-    dispatch({ type: 'replace', colors: [] })
-    void load(undefined, DEFAULT_COLORS)
-  }
+    extractRequestRef.current += 1;
+    setPhase("empty");
+    setSource(undefined);
+    setResult(undefined);
+    setError(undefined);
+    setReExtracting(false);
+    setExportFormat("png");
+    setExportedPath(undefined);
+    setAdding(false);
+    setHoverLoupe(null);
+    setSelected(0);
+    setHoveredIndex(null);
+    dispatch({ type: "replace", colors: [] });
+    void load(undefined, DEFAULT_COLORS);
+  };
 
   const runReExtract = async (count: number) => {
-    if (!source) return
-    const requestId = ++extractRequestRef.current
-    const requested = Math.max(MIN_COLORS, Math.min(MAX_COLORS, count))
-    lastRequestedCountRef.current = requested
-    setReExtracting(true)
-    setError(undefined)
+    if (!source) return;
+    const requestId = ++extractRequestRef.current;
+    const requested = Math.max(MIN_COLORS, Math.min(MAX_COLORS, count));
+    lastRequestedCountRef.current = requested;
+    setReExtracting(true);
+    setError(undefined);
     try {
       const next = await desktop.extractColorPalette({
         sourcePath: source.path,
         targetCount: requested,
-      })
-      if (requestId !== extractRequestRef.current) return
-      setResult(next)
-      dispatch({ type: 'replace', colors: next.colors })
-      setSelected(0)
-      setAdding(false)
-      setHoverLoupe(null)
-      setExportedPath(undefined)
+      });
+      if (requestId !== extractRequestRef.current) return;
+      setResult(next);
+      dispatch({ type: "replace", colors: next.colors });
+      setSelected(0);
+      setAdding(false);
+      setHoverLoupe(null);
+      setExportedPath(undefined);
     } catch (e) {
-      if (requestId !== extractRequestRef.current) return
-      setError(getErrorMessage(e))
+      if (requestId !== extractRequestRef.current) return;
+      setError(getErrorMessage(e));
     } finally {
-      if (requestId === extractRequestRef.current) setReExtracting(false)
+      if (requestId === extractRequestRef.current) setReExtracting(false);
     }
-  }
+  };
 
   const samplePoint = (clientX: number, clientY: number) => {
-    const el = previewRef.current
-    if (!el || !result) return null
-    const rect = el.getBoundingClientRect()
+    const el = previewRef.current;
+    if (!el || !result) return null;
+    const rect = el.getBoundingClientRect();
     const content = computeContentRect(
       rect.width,
       rect.height,
       result.previewWidth,
-      result.previewHeight
-    )
-    const { nx, ny } = clientToNormalized(rect.left, rect.top, content, clientX, clientY)
+      result.previewHeight,
+    );
+    const { nx, ny } = clientToNormalized(
+      rect.left,
+      rect.top,
+      content,
+      clientX,
+      clientY,
+    );
     const sampled = bufferRef.current
       ? sampleNeighborhood(bufferRef.current, nx, ny)
-      : null
-    return { nx, ny, sampled, rect, content }
-  }
+      : null;
+    return { nx, ny, sampled, rect, content };
+  };
 
   const beginDrag = (index: number, event: React.PointerEvent) => {
-    event.stopPropagation()
-    dragStartRef.current = colors
-    draggingRef.current = index
-    setSelected(index)
-    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
-  }
+    event.stopPropagation();
+    dragStartRef.current = colors;
+    draggingRef.current = index;
+    setSelected(index);
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  };
 
   const dragMove = (event: React.PointerEvent) => {
-    const index = draggingRef.current
-    if (index == null) return
-    const point = samplePoint(event.clientX, event.clientY)
-    if (!point) return
-    const current = colors[index]
-    const nextRgb = point.sampled ?? current
+    const index = draggingRef.current;
+    if (index == null) return;
+    const point = samplePoint(event.clientX, event.clientY);
+    if (!point) return;
+    const current = colors[index];
+    const nextRgb = point.sampled ?? current;
     dispatch({
-      type: 'move',
+      type: "move",
       index,
       color: {
         r: nextRgb.r,
@@ -353,257 +373,266 @@ export function ColorPaletteExtractor() {
         x: point.nx,
         y: point.ny,
       },
-    })
-    const elRect = point.rect
+    });
+    const elRect = point.rect;
     setHoverLoupe({
       x: event.clientX - elRect.left,
       y: event.clientY - elRect.top,
       hex: rgbToHex(nextRgb),
       rgb: nextRgb,
-    })
-  }
+    });
+  };
 
   const endDrag = () => {
-    const index = draggingRef.current
-    if (index == null) return
-    draggingRef.current = null
-    setHoverLoupe(null)
-    dispatch({ type: 'commitMove', before: dragStartRef.current })
-  }
+    const index = draggingRef.current;
+    if (index == null) return;
+    draggingRef.current = null;
+    setHoverLoupe(null);
+    dispatch({ type: "commitMove", before: dragStartRef.current });
+  };
 
   const onPointerMovePreview = (event: React.PointerEvent) => {
-    if (!adding) return
-    const point = samplePoint(event.clientX, event.clientY)
+    if (!adding) return;
+    const point = samplePoint(event.clientX, event.clientY);
     if (!point || !point.sampled) {
-      setHoverLoupe(null)
-      return
+      setHoverLoupe(null);
+      return;
     }
-    const elRect = point.rect
+    const elRect = point.rect;
     setHoverLoupe({
       x: event.clientX - elRect.left,
       y: event.clientY - elRect.top,
       hex: rgbToHex(point.sampled),
       rgb: point.sampled,
-    })
-  }
+    });
+  };
 
   const onPreviewClick = (event: React.MouseEvent) => {
-    if (!adding) return
-    const point = samplePoint(event.clientX, event.clientY)
-    if (!point || !point.sampled) return
+    if (!adding) return;
+    const point = samplePoint(event.clientX, event.clientY);
+    if (!point || !point.sampled) return;
     dispatch({
-      type: 'add',
-      color: { r: point.sampled.r, g: point.sampled.g, b: point.sampled.b, x: point.nx, y: point.ny },
-    })
-    setSelected(colors.length)
-    setAdding(false)
-    setHoverLoupe(null)
-  }
+      type: "add",
+      color: {
+        r: point.sampled.r,
+        g: point.sampled.g,
+        b: point.sampled.b,
+        x: point.nx,
+        y: point.ny,
+      },
+    });
+    setSelected(colors.length);
+    setAdding(false);
+    setHoverLoupe(null);
+  };
 
   // Live HEX handler
   const handleHexChange = (value: string) => {
-    setHexDraft(value)
-    setHexError(false)
-    const parsed = hexToRgb(value)
+    setHexDraft(value);
+    setHexError(false);
+    const parsed = hexToRgb(value);
     if (parsed && selectedColor) {
-      const { h, s, l } = rgbToHsl(parsed)
-      setRDraft(String(parsed.r))
-      setGDraft(String(parsed.g))
-      setBDraft(String(parsed.b))
-      setHDraft(String(h))
-      setSDraft(String(s))
-      setLDraft(String(l))
+      const { h, s, l } = rgbToHsl(parsed);
+      setRDraft(String(parsed.r));
+      setGDraft(String(parsed.g));
+      setBDraft(String(parsed.b));
+      setHDraft(String(h));
+      setSDraft(String(s));
+      setLDraft(String(l));
       dispatch({
-        type: 'edit',
+        type: "edit",
         index: selectedIndex,
         color: { ...selectedColor, r: parsed.r, g: parsed.g, b: parsed.b },
-      })
+      });
     }
-  }
+  };
 
   const commitHex = () => {
-    if (!selectedColor) return
-    const parsed = hexToRgb(hexDraft)
+    if (!selectedColor) return;
+    const parsed = hexToRgb(hexDraft);
     if (!parsed) {
-      setHexError(true)
-      return
+      setHexError(true);
+      return;
     }
-    const normalized = rgbToHex(parsed)
-    setHexDraft(normalized)
-    setHexError(false)
-    const { h, s, l } = rgbToHsl(parsed)
-    setRDraft(String(parsed.r))
-    setGDraft(String(parsed.g))
-    setBDraft(String(parsed.b))
-    setHDraft(String(h))
-    setSDraft(String(s))
-    setLDraft(String(l))
+    const normalized = rgbToHex(parsed);
+    setHexDraft(normalized);
+    setHexError(false);
+    const { h, s, l } = rgbToHsl(parsed);
+    setRDraft(String(parsed.r));
+    setGDraft(String(parsed.g));
+    setBDraft(String(parsed.b));
+    setHDraft(String(h));
+    setSDraft(String(s));
+    setLDraft(String(l));
     dispatch({
-      type: 'edit',
+      type: "edit",
       index: selectedIndex,
       color: { ...selectedColor, r: parsed.r, g: parsed.g, b: parsed.b },
-    })
-  }
+    });
+  };
 
   // Live RGB handler
-  const handleRgbChange = (channel: 'r' | 'g' | 'b', value: string) => {
-    if (!selectedColor) return
-    const rVal = channel === 'r' ? value : rDraft
-    const gVal = channel === 'g' ? value : gDraft
-    const bVal = channel === 'b' ? value : bDraft
+  const handleRgbChange = (channel: "r" | "g" | "b", value: string) => {
+    if (!selectedColor) return;
+    const rVal = channel === "r" ? value : rDraft;
+    const gVal = channel === "g" ? value : gDraft;
+    const bVal = channel === "b" ? value : bDraft;
 
-    if (channel === 'r') setRDraft(value)
-    if (channel === 'g') setGDraft(value)
-    if (channel === 'b') setBDraft(value)
+    if (channel === "r") setRDraft(value);
+    if (channel === "g") setGDraft(value);
+    if (channel === "b") setBDraft(value);
 
-    const rn = parseInt(rVal, 10)
-    const gn = parseInt(gVal, 10)
-    const bn = parseInt(bVal, 10)
+    const rn = parseInt(rVal, 10);
+    const gn = parseInt(gVal, 10);
+    const bn = parseInt(bVal, 10);
 
     if (!isNaN(rn) && !isNaN(gn) && !isNaN(bn)) {
-      const cr = clamp(rn, 0, 255)
-      const cg = clamp(gn, 0, 255)
-      const cb = clamp(bn, 0, 255)
-      const rgb = { r: cr, g: cg, b: cb }
-      const hex = rgbToHex(rgb)
-      const { h, s, l } = rgbToHsl(rgb)
-      setHexDraft(hex)
-      setHexError(false)
-      setHDraft(String(h))
-      setSDraft(String(s))
-      setLDraft(String(l))
+      const cr = clamp(rn, 0, 255);
+      const cg = clamp(gn, 0, 255);
+      const cb = clamp(bn, 0, 255);
+      const rgb = { r: cr, g: cg, b: cb };
+      const hex = rgbToHex(rgb);
+      const { h, s, l } = rgbToHsl(rgb);
+      setHexDraft(hex);
+      setHexError(false);
+      setHDraft(String(h));
+      setSDraft(String(s));
+      setLDraft(String(l));
       dispatch({
-        type: 'edit',
+        type: "edit",
         index: selectedIndex,
         color: { ...selectedColor, r: cr, g: cg, b: cb },
-      })
+      });
     }
-  }
+  };
 
   const commitRgb = () => {
-    if (!selectedColor) return
-    setRDraft(String(Math.round(selectedColor.r)))
-    setGDraft(String(Math.round(selectedColor.g)))
-    setBDraft(String(Math.round(selectedColor.b)))
-  }
+    if (!selectedColor) return;
+    setRDraft(String(Math.round(selectedColor.r)));
+    setGDraft(String(Math.round(selectedColor.g)));
+    setBDraft(String(Math.round(selectedColor.b)));
+  };
 
   // Live HSL handler
-  const handleHslChange = (channel: 'h' | 's' | 'l', value: string) => {
-    if (!selectedColor) return
-    const hVal = channel === 'h' ? value : hDraft
-    const sVal = channel === 's' ? value : sDraft
-    const lVal = channel === 'l' ? value : lDraft
+  const handleHslChange = (channel: "h" | "s" | "l", value: string) => {
+    if (!selectedColor) return;
+    const hVal = channel === "h" ? value : hDraft;
+    const sVal = channel === "s" ? value : sDraft;
+    const lVal = channel === "l" ? value : lDraft;
 
-    if (channel === 'h') setHDraft(value)
-    if (channel === 's') setSDraft(value)
-    if (channel === 'l') setLDraft(value)
+    if (channel === "h") setHDraft(value);
+    if (channel === "s") setSDraft(value);
+    if (channel === "l") setLDraft(value);
 
-    const hn = parseInt(hVal, 10)
-    const sn = parseInt(sVal, 10)
-    const ln = parseInt(lVal, 10)
+    const hn = parseInt(hVal, 10);
+    const sn = parseInt(sVal, 10);
+    const ln = parseInt(lVal, 10);
 
     if (!isNaN(hn) && !isNaN(sn) && !isNaN(ln)) {
-      const ch = clamp(hn, 0, 360)
-      const cs = clamp(sn, 0, 100)
-      const cl = clamp(ln, 0, 100)
-      const rgb = hslToRgb({ h: ch, s: cs, l: cl })
-      const hex = rgbToHex(rgb)
-      setHexDraft(hex)
-      setHexError(false)
-      setRDraft(String(rgb.r))
-      setGDraft(String(rgb.g))
-      setBDraft(String(rgb.b))
+      const ch = clamp(hn, 0, 360);
+      const cs = clamp(sn, 0, 100);
+      const cl = clamp(ln, 0, 100);
+      const rgb = hslToRgb({ h: ch, s: cs, l: cl });
+      const hex = rgbToHex(rgb);
+      setHexDraft(hex);
+      setHexError(false);
+      setRDraft(String(rgb.r));
+      setGDraft(String(rgb.g));
+      setBDraft(String(rgb.b));
       dispatch({
-        type: 'edit',
+        type: "edit",
         index: selectedIndex,
         color: { ...selectedColor, ...rgb },
-      })
+      });
     }
-  }
+  };
 
   const commitHsl = () => {
-    if (!selectedColor) return
-    const { h, s, l } = rgbToHsl(selectedColor)
-    setHDraft(String(h))
-    setSDraft(String(s))
-    setLDraft(String(l))
-  }
+    if (!selectedColor) return;
+    const { h, s, l } = rgbToHsl(selectedColor);
+    setHDraft(String(h));
+    setSDraft(String(s));
+    setLDraft(String(l));
+  };
 
   const handlePinKeyDown = (index: number, event: React.KeyboardEvent) => {
-    const step = event.shiftKey ? 0.05 : 0.01
-    let dx = 0
-    let dy = 0
-    if (event.key === 'ArrowLeft') dx = -step
-    else if (event.key === 'ArrowRight') dx = step
-    else if (event.key === 'ArrowUp') dy = -step
-    else if (event.key === 'ArrowDown') dy = step
-    else return
+    const step = event.shiftKey ? 0.05 : 0.01;
+    let dx = 0;
+    let dy = 0;
+    if (event.key === "ArrowLeft") dx = -step;
+    else if (event.key === "ArrowRight") dx = step;
+    else if (event.key === "ArrowUp") dy = -step;
+    else if (event.key === "ArrowDown") dy = step;
+    else return;
 
-    event.preventDefault()
-    const current = colors[index]
-    if (!current) return
-    const nx = clamp(current.x + dx, 0, 1)
-    const ny = clamp(current.y + dy, 0, 1)
+    event.preventDefault();
+    const current = colors[index];
+    if (!current) return;
+    const nx = clamp(current.x + dx, 0, 1);
+    const ny = clamp(current.y + dy, 0, 1);
     const sampled = bufferRef.current
       ? sampleNeighborhood(bufferRef.current, nx, ny)
-      : null
-    const nextRgb = sampled ?? current
-    setSelected(index)
+      : null;
+    const nextRgb = sampled ?? current;
+    setSelected(index);
     dispatch({
-      type: 'edit',
+      type: "edit",
       index,
       color: { r: nextRgb.r, g: nextRgb.g, b: nextRgb.b, x: nx, y: ny },
-    })
-  }
+    });
+  };
 
   const copyText = async (text: string, key: string) => {
     try {
-      await navigator.clipboard?.writeText(text)
+      await navigator.clipboard?.writeText(text);
     } catch {
       // clipboard may be unavailable outside the app shell
     }
-    setCopied(key)
-    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+    setCopied(key);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => {
-      copyTimerRef.current = null
-      setCopied((current) => (current === key ? null : current))
-    }, 1500)
-  }
+      copyTimerRef.current = null;
+      setCopied((current) => (current === key ? null : current));
+    }, 1500);
+  };
 
   const doExport = async () => {
-    if (!source || exporting) return
-    const destination = exportPath || (await chooseExportPath())
-    if (!destination) return
-    setExporting(true)
-    setError(undefined)
+    if (!source || exporting) return;
+    const destination = exportPath || (await chooseExportPath());
+    if (!destination) return;
+    setExporting(true);
+    setError(undefined);
     try {
       const rgbColors: RgbColor[] = colors.map((color) => ({
         r: Math.round(color.r),
         g: Math.round(color.g),
         b: Math.round(color.b),
-      }))
+      }));
       const exported = await desktop.exportColorPalette({
         sourcePath: source.path,
         colors: rgbColors,
         outputDirectory: destination,
         format: exportFormat,
-      })
-      setExportedPath(exported.outputPath)
+      });
+      setExportedPath(exported.outputPath);
     } catch (e) {
-      setError(getErrorMessage(e))
+      setError(getErrorMessage(e));
     } finally {
-      setExporting(false)
+      setExporting(false);
     }
-  }
+  };
 
   const openExportedFolder = () => {
-    if (!exportedPath) return
-    const index = Math.max(exportedPath.lastIndexOf('\\'), exportedPath.lastIndexOf('/'))
-    const dir = index >= 0 ? exportedPath.slice(0, index) : exportedPath
-    void desktop.openFolder(dir)
-  }
+    if (!exportedPath) return;
+    const index = Math.max(
+      exportedPath.lastIndexOf("\\"),
+      exportedPath.lastIndexOf("/"),
+    );
+    const dir = index >= 0 ? exportedPath.slice(0, index) : exportedPath;
+    void desktop.openFolder(dir);
+  };
 
-  if (phase === 'empty') {
+  if (phase === "empty") {
     return (
       <div className="mx-auto max-w-[560px] pt-6">
         <DropZone
@@ -612,11 +641,11 @@ export function ColorPaletteExtractor() {
           hint="Supports PNG, JPG, WebP, SVG · Local offline extraction"
         />
       </div>
-    )
+    );
   }
 
-  if (phase === 'invalid') {
-    const isMultiple = invalidReason === 'multiple'
+  if (phase === "invalid") {
+    const isMultiple = invalidReason === "multiple";
     return (
       <div className="mx-auto max-w-[560px] pt-6">
         <div className="rounded-[var(--radius-lg)] border border-danger/30 bg-danger-surface/50 p-5">
@@ -628,17 +657,22 @@ export function ColorPaletteExtractor() {
               <div className="flex items-center gap-2 text-danger">
                 <AlertIcon size={16} />
                 <span className="text-[14px] font-semibold">
-                  {isMultiple ? 'One image at a time' : 'This file is not a supported image'}
+                  {isMultiple
+                    ? "One image at a time"
+                    : "This file is not a supported image"}
                 </span>
               </div>
               <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
                 {isMultiple
-                  ? 'Color Palette Extractor works with a single image. Drop or choose exactly one PNG, JPG, WebP or SVG.'
+                  ? "Color Palette Extractor works with a single image. Drop or choose exactly one PNG, JPG, WebP or SVG."
                   : null}
                 {!isMultiple && source ? (
                   <>
-                    <span className="font-mono text-foreground">{source.name}</span> is not a PNG,
-                    JPG, WebP or SVG image{source.error ? `: ${source.error}` : '.'}
+                    <span className="font-mono text-foreground">
+                      {source.name}
+                    </span>{" "}
+                    is not a PNG, JPG, WebP or SVG image
+                    {source.error ? `: ${source.error}` : "."}
                   </>
                 ) : null}
               </p>
@@ -654,10 +688,10 @@ export function ColorPaletteExtractor() {
           </Button>
         </div>
       </div>
-    )
+    );
   }
 
-  if (phase === 'extracting') {
+  if (phase === "extracting") {
     return (
       <div
         className="mx-auto max-w-[560px] pt-12 text-center"
@@ -665,55 +699,75 @@ export function ColorPaletteExtractor() {
         aria-live="polite"
         aria-busy="true"
       >
-        <SpinnerIcon size={28} className="mx-auto animate-spin text-muted-foreground" />
-        <p className="mt-4 text-[14px] font-medium text-foreground">Extracting colors…</p>
-        <p className="mt-1 text-[12px] text-muted-foreground">Analyzing color distribution locally</p>
+        <SpinnerIcon
+          size={28}
+          className="mx-auto animate-spin text-muted-foreground"
+        />
+        <p className="mt-4 text-[14px] font-medium text-foreground">
+          Extracting colors…
+        </p>
+        <p className="mt-1 text-[12px] text-muted-foreground">
+          Analyzing color distribution locally
+        </p>
       </div>
-    )
+    );
   }
 
-  if (phase === 'error') {
+  if (phase === "error") {
     return (
       <div className="mx-auto max-w-[560px] pt-6">
         <div className="rounded-[var(--radius-lg)] border border-danger/30 bg-danger-surface/50 p-5">
           <div className="flex items-center gap-2 text-danger">
             <AlertIcon size={16} />
-            <span className="text-[14px] font-semibold">Could not extract a palette</span>
+            <span className="text-[14px] font-semibold">
+              Could not extract a palette
+            </span>
           </div>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">{error}</p>
+          <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
+            {error}
+          </p>
         </div>
         <div className="mt-4 flex justify-center gap-2.5">
           <Button
             variant="primary"
-            onClick={() => source && runExtract(source, lastRequestedCountRef.current)}
+            onClick={() =>
+              source && runExtract(source, lastRequestedCountRef.current)
+            }
           >
             Try again
           </Button>
           <Button
             variant="ghost"
             onClick={() => {
-              setPhase('empty')
-              setSource(undefined)
-              setResult(undefined)
-              setError(undefined)
+              setPhase("empty");
+              setSource(undefined);
+              setResult(undefined);
+              setError(undefined);
             }}
           >
             Choose another image
           </Button>
         </div>
       </div>
-    )
+    );
   }
 
-  const previewUrl = result ? `data:image/png;base64,${result.previewBase64}` : undefined
+  const previewUrl = result
+    ? `data:image/png;base64,${result.previewBase64}`
+    : undefined;
   const contentRect = result
-    ? computeContentRect(box.w, box.h, result.previewWidth, result.previewHeight)
-    : { left: 0, top: 0, width: 0, height: 0 }
-  const canUndo = session.past.length > 0
-  const canRedo = session.future.length > 0
-  const canReset = !colorsEqual(colors, session.baseline)
+    ? computeContentRect(
+        box.w,
+        box.h,
+        result.previewWidth,
+        result.previewHeight,
+      )
+    : { left: 0, top: 0, width: 0, height: 0 };
+  const canUndo = session.past.length > 0;
+  const canRedo = session.future.length > 0;
+  const canReset = !colorsEqual(colors, session.baseline);
 
-  const paletteHex = colors.map(rgbToHex)
+  const paletteHex = colors.map(rgbToHex);
 
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
@@ -724,17 +778,24 @@ export function ColorPaletteExtractor() {
           <div className="flex items-center gap-3 border-b border-border px-4 py-3 bg-muted/10">
             <div className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-[var(--radius-sm)] border border-border bg-transparency-grid">
               {previewUrl ? (
-                <img src={previewUrl} alt="" className="h-full w-full object-cover" />
+                <img
+                  src={previewUrl}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
               ) : (
                 <ImageIcon size={17} className="text-muted-foreground" />
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[13.5px] font-medium leading-tight">{source?.name}</p>
+              <p className="truncate text-[13.5px] font-medium leading-tight">
+                {source?.name}
+              </p>
               <p className="mt-0.5 font-mono text-[11.5px] tabular-nums text-muted-foreground">
                 {result && result.width > 0 && result.height > 0 ? (
                   <>
-                    {result.width.toLocaleString()} × {result.height.toLocaleString()}
+                    {result.width.toLocaleString()} ×{" "}
+                    {result.height.toLocaleString()}
                     <span className="mx-1.5 text-border-strong">·</span>
                   </>
                 ) : null}
@@ -753,12 +814,12 @@ export function ColorPaletteExtractor() {
               onClick={onPreviewClick}
               onPointerMove={onPointerMovePreview}
               onPointerLeave={() => {
-                if (adding) setHoverLoupe(null)
+                if (adding) setHoverLoupe(null);
               }}
               className={cx(
-                'relative h-[360px] w-full select-none overflow-hidden rounded-[var(--radius)] border border-border bg-transparency-grid transition-colors',
-                adding && !reExtracting && 'cursor-crosshair',
-                reExtracting && 'pointer-events-none opacity-70'
+                "relative h-[360px] w-full select-none overflow-hidden rounded-[var(--radius)] border border-border bg-transparency-grid transition-colors",
+                adding && !reExtracting && "cursor-crosshair",
+                reExtracting && "pointer-events-none opacity-70",
               )}
             >
               {previewUrl && (
@@ -772,11 +833,11 @@ export function ColorPaletteExtractor() {
 
               {/* Sample Handles on Canvas */}
               {colors.map((color, index) => {
-                const isSelected = selectedIndex === index
-                const isHovered = hoveredIndex === index
-                const contrast = getContrastColor(color)
-                const pinLeft = contentRect.left + color.x * contentRect.width
-                const pinTop = contentRect.top + color.y * contentRect.height
+                const isSelected = selectedIndex === index;
+                const isHovered = hoveredIndex === index;
+                const contrast = getContrastColor(color);
+                const pinLeft = contentRect.left + color.x * contentRect.width;
+                const pinTop = contentRect.top + color.y * contentRect.height;
 
                 return (
                   <button
@@ -795,13 +856,13 @@ export function ColorPaletteExtractor() {
                     onMouseEnter={() => setHoveredIndex(index)}
                     onMouseLeave={() => setHoveredIndex(null)}
                     onClick={(event) => {
-                      event.stopPropagation()
-                      setSelected(index)
+                      event.stopPropagation();
+                      setSelected(index);
                     }}
                     className={cx(
-                      'absolute z-10 flex h-[22px] w-[22px] -translate-x-1/2 -translate-y-1/2 items-center justify-center touch-none rounded-full border-2 border-white shadow-[0_2px_6px_rgba(0,0,0,0.35)] transition-transform duration-100',
+                      "absolute z-10 flex h-[22px] w-[22px] -translate-x-1/2 -translate-y-1/2 items-center justify-center touch-none rounded-full border-2 border-white shadow-[0_2px_6px_rgba(0,0,0,0.35)] transition-transform duration-100",
                       (isSelected || isHovered) &&
-                        'z-20 scale-125 ring-2 ring-foreground/60 shadow-[0_0_0_2px_rgba(255,255,255,0.9),0_4px_10px_rgba(0,0,0,0.4)]'
+                        "z-20 scale-125 ring-2 ring-foreground/60 shadow-[0_0_0_2px_rgba(255,255,255,0.9),0_4px_10px_rgba(0,0,0,0.4)]",
                     )}
                     style={{
                       left: pinLeft,
@@ -814,7 +875,7 @@ export function ColorPaletteExtractor() {
                       {index + 1}
                     </span>
                   </button>
-                )
+                );
               })}
 
               {/* Live Loupe / Tooltip (during Drag or Pick) */}
@@ -830,7 +891,9 @@ export function ColorPaletteExtractor() {
                     className="h-3 w-3 rounded-full border border-border-strong"
                     style={{ backgroundColor: hoverLoupe.hex }}
                   />
-                  <span className="font-semibold text-foreground">{hoverLoupe.hex}</span>
+                  <span className="font-semibold text-foreground">
+                    {hoverLoupe.hex}
+                  </span>
                 </div>
               )}
 
@@ -849,7 +912,9 @@ export function ColorPaletteExtractor() {
           <div className="border-t border-border bg-muted/20 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             {/* Left: Palette Title and Clean Count Dropdown */}
             <div className="flex items-center gap-2.5">
-              <span className="text-[13px] font-semibold text-foreground">Palette</span>
+              <span className="text-[13px] font-semibold text-foreground">
+                Palette
+              </span>
               <div className="relative inline-flex items-center">
                 <select
                   value={colors.length}
@@ -858,13 +923,23 @@ export function ColorPaletteExtractor() {
                   aria-label="Palette size"
                   className="h-7 cursor-pointer appearance-none rounded-[var(--radius-sm)] border border-border bg-elevated pl-2.5 pr-6 font-mono text-[12px] font-medium text-foreground outline-none transition-colors hover:border-border-strong hover:bg-muted focus:ring-2 focus:ring-ring/45 disabled:pointer-events-none disabled:opacity-40"
                 >
-                  {Array.from({ length: MAX_COLORS - MIN_COLORS + 1 }, (_, i) => i + MIN_COLORS).map((num) => (
-                    <option key={num} value={num} className="bg-elevated text-foreground">
+                  {Array.from(
+                    { length: MAX_COLORS - MIN_COLORS + 1 },
+                    (_, i) => i + MIN_COLORS,
+                  ).map((num) => (
+                    <option
+                      key={num}
+                      value={num}
+                      className="bg-elevated text-foreground"
+                    >
                       {num} colors
                     </option>
                   ))}
                 </select>
-                <ChevronDown size={12} className="pointer-events-none absolute right-1.5 text-muted-foreground" />
+                <ChevronDown
+                  size={12}
+                  className="pointer-events-none absolute right-1.5 text-muted-foreground"
+                />
               </div>
               {reExtracting && (
                 <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
@@ -878,34 +953,34 @@ export function ColorPaletteExtractor() {
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
-                variant={adding ? 'primary' : 'secondary'}
+                variant={adding ? "primary" : "secondary"}
                 disabled={colors.length >= MAX_COLORS || reExtracting}
                 icon={<PlusIcon size={13} />}
                 onClick={() => {
-                  setAdding(!adding)
-                  if (adding) setHoverLoupe(null)
+                  setAdding(!adding);
+                  if (adding) setHoverLoupe(null);
                 }}
               >
-                {adding ? 'Cancel' : 'Add color'}
+                {adding ? "Cancel" : "Add color"}
               </Button>
 
               <div className="flex items-center gap-0.5 border-l border-border pl-2">
                 <button
-                  onClick={() => dispatch({ type: 'undo' })}
+                  onClick={() => dispatch({ type: "undo" })}
                   disabled={!canUndo}
                   className="rounded-[var(--radius-sm)] px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
                 >
                   Undo
                 </button>
                 <button
-                  onClick={() => dispatch({ type: 'redo' })}
+                  onClick={() => dispatch({ type: "redo" })}
                   disabled={!canRedo}
                   className="rounded-[var(--radius-sm)] px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
                 >
                   Redo
                 </button>
                 <button
-                  onClick={() => dispatch({ type: 'reset' })}
+                  onClick={() => dispatch({ type: "reset" })}
                   disabled={!canReset}
                   className="rounded-[var(--radius-sm)] px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
                 >
@@ -922,7 +997,10 @@ export function ColorPaletteExtractor() {
               aria-busy="true"
               className="border-t border-border/60 bg-muted/10 px-4 py-2 flex items-center gap-2 text-[12px] text-muted-foreground"
             >
-              <SpinnerIcon size={13} className="animate-spin text-muted-foreground" />
+              <SpinnerIcon
+                size={13}
+                className="animate-spin text-muted-foreground"
+              />
               Re-extracting automatic palette…
             </div>
           )}
@@ -941,9 +1019,9 @@ export function ColorPaletteExtractor() {
               }}
             >
               {colors.map((color, index) => {
-                const isSelected = selectedIndex === index
-                const isHovered = hoveredIndex === index
-                const hex = rgbToHex(color)
+                const isSelected = selectedIndex === index;
+                const isHovered = hoveredIndex === index;
+                const hex = rgbToHex(color);
 
                 return (
                   <button
@@ -955,12 +1033,12 @@ export function ColorPaletteExtractor() {
                     aria-label={`Select color ${index + 1}`}
                     aria-pressed={isSelected}
                     className={cx(
-                      'group relative flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-sm)] border bg-elevated text-left transition-all duration-150',
+                      "group relative flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-sm)] border bg-elevated text-left transition-all duration-150",
                       isSelected
-                        ? 'border-foreground/50 ring-2 ring-foreground/20 shadow-sm'
+                        ? "border-foreground/50 ring-2 ring-foreground/20 shadow-sm"
                         : isHovered
-                          ? 'border-border-strong -translate-y-0.5'
-                          : 'border-border hover:border-border-strong'
+                          ? "border-border-strong -translate-y-0.5"
+                          : "border-border hover:border-border-strong",
                     )}
                   >
                     <span
@@ -969,14 +1047,14 @@ export function ColorPaletteExtractor() {
                     />
                     <div className="flex items-center justify-between px-2 py-1.5">
                       <span className="font-mono text-[10px] font-medium text-muted-foreground">
-                        {String(index + 1).padStart(2, '0')}
+                        {String(index + 1).padStart(2, "0")}
                       </span>
                       <span className="font-mono text-[11.5px] font-semibold tracking-tight">
                         {hex}
                       </span>
                     </div>
                   </button>
-                )
+                );
               })}
             </div>
           </div>
@@ -1002,7 +1080,8 @@ export function ColorPaletteExtractor() {
                 Selected color
               </h2>
               <span className="font-mono text-[10.5px] font-medium text-muted-foreground">
-                {String(selectedIndex + 1).padStart(2, '0')} / {String(colors.length).padStart(2, '0')}
+                {String(selectedIndex + 1).padStart(2, "0")} /{" "}
+                {String(colors.length).padStart(2, "0")}
               </span>
             </div>
 
@@ -1026,32 +1105,37 @@ export function ColorPaletteExtractor() {
                     onChange={(event) => handleHexChange(event.target.value)}
                     onBlur={commitHex}
                     onKeyDown={(event) => {
-                      if (event.key === 'Enter') (event.currentTarget as HTMLInputElement).blur()
+                      if (event.key === "Enter")
+                        (event.currentTarget as HTMLInputElement).blur();
                     }}
                     aria-label="HEX color"
                     aria-invalid={hexError}
-                    aria-describedby={hexError ? 'hex-error' : undefined}
+                    aria-describedby={hexError ? "hex-error" : undefined}
                     className={cx(
-                      'h-7 min-w-0 flex-1 rounded-[5px] border bg-elevated px-2 font-mono text-[12px] font-medium uppercase outline-none transition-colors focus:ring-2 focus:ring-ring/45',
-                      hexError ? 'border-danger' : 'border-border-strong'
+                      "h-7 min-w-0 flex-1 rounded-[5px] border bg-elevated px-2 font-mono text-[12px] font-medium uppercase outline-none transition-colors focus:ring-2 focus:ring-ring/45",
+                      hexError ? "border-danger" : "border-border-strong",
                     )}
                   />
                   <button
-                    onClick={() => copyText(rgbToHex(selectedColor), 'hex')}
+                    onClick={() => copyText(rgbToHex(selectedColor), "hex")}
                     aria-label="Copy HEX"
                     className="inline-flex h-7 items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
-                    {copied === 'hex' ? (
+                    {copied === "hex" ? (
                       <CheckIcon size={13} className="text-success" />
                     ) : (
                       <CopyIcon size={13} />
                     )}
-                    {copied === 'hex' ? 'Copied' : ''}
+                    {copied === "hex" ? "Copied" : ""}
                   </button>
                 </div>
               </div>
               {hexError && (
-                <p id="hex-error" className="pl-11 text-[11px] text-danger" role="alert">
+                <p
+                  id="hex-error"
+                  className="pl-11 text-[11px] text-danger"
+                  role="alert"
+                >
                   Enter a 6-digit HEX like #RRGGBB
                 </p>
               )}
@@ -1068,7 +1152,7 @@ export function ColorPaletteExtractor() {
                       min={0}
                       max={255}
                       value={rDraft}
-                      onChange={(e) => handleRgbChange('r', e.target.value)}
+                      onChange={(e) => handleRgbChange("r", e.target.value)}
                       onBlur={commitRgb}
                       aria-label="Red channel"
                       placeholder="R"
@@ -1079,7 +1163,7 @@ export function ColorPaletteExtractor() {
                       min={0}
                       max={255}
                       value={gDraft}
-                      onChange={(e) => handleRgbChange('g', e.target.value)}
+                      onChange={(e) => handleRgbChange("g", e.target.value)}
                       onBlur={commitRgb}
                       aria-label="Green channel"
                       placeholder="G"
@@ -1090,7 +1174,7 @@ export function ColorPaletteExtractor() {
                       min={0}
                       max={255}
                       value={bDraft}
-                      onChange={(e) => handleRgbChange('b', e.target.value)}
+                      onChange={(e) => handleRgbChange("b", e.target.value)}
                       onBlur={commitRgb}
                       aria-label="Blue channel"
                       placeholder="B"
@@ -1098,16 +1182,16 @@ export function ColorPaletteExtractor() {
                     />
                   </div>
                   <button
-                    onClick={() => copyText(rgbString(selectedColor), 'rgb')}
+                    onClick={() => copyText(rgbString(selectedColor), "rgb")}
                     aria-label="Copy RGB"
                     className="inline-flex h-7 items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
-                    {copied === 'rgb' ? (
+                    {copied === "rgb" ? (
                       <CheckIcon size={13} className="text-success" />
                     ) : (
                       <CopyIcon size={13} />
                     )}
-                    {copied === 'rgb' ? 'Copied' : ''}
+                    {copied === "rgb" ? "Copied" : ""}
                   </button>
                 </div>
               </div>
@@ -1124,7 +1208,7 @@ export function ColorPaletteExtractor() {
                       min={0}
                       max={360}
                       value={hDraft}
-                      onChange={(e) => handleHslChange('h', e.target.value)}
+                      onChange={(e) => handleHslChange("h", e.target.value)}
                       onBlur={commitHsl}
                       aria-label="Hue channel"
                       placeholder="H°"
@@ -1135,7 +1219,7 @@ export function ColorPaletteExtractor() {
                       min={0}
                       max={100}
                       value={sDraft}
-                      onChange={(e) => handleHslChange('s', e.target.value)}
+                      onChange={(e) => handleHslChange("s", e.target.value)}
                       onBlur={commitHsl}
                       aria-label="Saturation channel"
                       placeholder="S%"
@@ -1146,7 +1230,7 @@ export function ColorPaletteExtractor() {
                       min={0}
                       max={100}
                       value={lDraft}
-                      onChange={(e) => handleHslChange('l', e.target.value)}
+                      onChange={(e) => handleHslChange("l", e.target.value)}
                       onBlur={commitHsl}
                       aria-label="Lightness channel"
                       placeholder="L%"
@@ -1154,16 +1238,16 @@ export function ColorPaletteExtractor() {
                     />
                   </div>
                   <button
-                    onClick={() => copyText(hslString(selectedColor), 'hsl')}
+                    onClick={() => copyText(hslString(selectedColor), "hsl")}
                     aria-label="Copy HSL"
                     className="inline-flex h-7 items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
-                    {copied === 'hsl' ? (
+                    {copied === "hsl" ? (
                       <CheckIcon size={13} className="text-success" />
                     ) : (
                       <CopyIcon size={13} />
                     )}
-                    {copied === 'hsl' ? 'Copied' : ''}
+                    {copied === "hsl" ? "Copied" : ""}
                   </button>
                 </div>
               </div>
@@ -1176,8 +1260,8 @@ export function ColorPaletteExtractor() {
                 disabled={selectedIndex === 0}
                 onClick={() => {
                   if (selectedIndex > 0) {
-                    dispatch({ type: 'moveUp', index: selectedIndex })
-                    setSelected(selectedIndex - 1)
+                    dispatch({ type: "moveUp", index: selectedIndex });
+                    setSelected(selectedIndex - 1);
                   }
                 }}
                 className="grid h-8 w-8 place-items-center rounded-[var(--radius-sm)] border border-border bg-elevated text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
@@ -1189,8 +1273,8 @@ export function ColorPaletteExtractor() {
                 disabled={selectedIndex >= colors.length - 1}
                 onClick={() => {
                   if (selectedIndex < colors.length - 1) {
-                    dispatch({ type: 'moveDown', index: selectedIndex })
-                    setSelected(selectedIndex + 1)
+                    dispatch({ type: "moveDown", index: selectedIndex });
+                    setSelected(selectedIndex + 1);
                   }
                 }}
                 className="grid h-8 w-8 place-items-center rounded-[var(--radius-sm)] border border-border bg-elevated text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
@@ -1201,8 +1285,8 @@ export function ColorPaletteExtractor() {
                 aria-label="Remove color"
                 disabled={colors.length <= MIN_COLORS}
                 onClick={() => {
-                  dispatch({ type: 'remove', index: selectedIndex })
-                  setSelected(Math.max(0, selectedIndex - 1))
+                  dispatch({ type: "remove", index: selectedIndex });
+                  setSelected(Math.max(0, selectedIndex - 1));
                 }}
                 className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[12px] text-muted-foreground transition-colors hover:bg-danger-surface hover:text-danger disabled:pointer-events-none disabled:opacity-40"
               >
@@ -1221,9 +1305,9 @@ export function ColorPaletteExtractor() {
               size="sm"
               variant="secondary"
               className="w-full"
-              onClick={() => copyText(paletteHex.join('\n'), 'all-hex')}
+              onClick={() => copyText(paletteHex.join("\n"), "all-hex")}
             >
-              {copied === 'all-hex' ? 'Copied' : 'HEX'}
+              {copied === "all-hex" ? "Copied" : "HEX"}
             </Button>
             <Button
               size="sm"
@@ -1231,20 +1315,25 @@ export function ColorPaletteExtractor() {
               className="w-full"
               onClick={() =>
                 copyText(
-                  colors.map((color, index) => `--color-${index + 1}: ${rgbToHex(color)};`).join('\n'),
-                  'all-css'
+                  colors
+                    .map(
+                      (color, index) =>
+                        `--color-${index + 1}: ${rgbToHex(color)};`,
+                    )
+                    .join("\n"),
+                  "all-css",
                 )
               }
             >
-              {copied === 'all-css' ? 'Copied' : 'CSS'}
+              {copied === "all-css" ? "Copied" : "CSS"}
             </Button>
             <Button
               size="sm"
               variant="secondary"
               className="w-full"
-              onClick={() => copyText(JSON.stringify(paletteHex), 'all-json')}
+              onClick={() => copyText(JSON.stringify(paletteHex), "all-json")}
             >
-              {copied === 'all-json' ? 'Copied' : 'JSON'}
+              {copied === "all-json" ? "Copied" : "JSON"}
             </Button>
           </div>
 
@@ -1253,17 +1342,19 @@ export function ColorPaletteExtractor() {
             <div className="space-y-3">
               <ExportLocation path={exportPath} onChange={chooseExportPath} />
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium text-muted-foreground">Format</span>
+                <span className="text-[12px] font-medium text-muted-foreground">
+                  Format
+                </span>
                 <Segmented
                   value={exportFormat}
                   onChange={(format) => {
-                    setExportFormat(format)
-                    setExportedPath(undefined)
+                    setExportFormat(format);
+                    setExportedPath(undefined);
                   }}
                   options={[
-                    { value: 'png', label: 'PNG' },
-                    { value: 'jpg', label: 'JPG' },
-                    { value: 'svg', label: 'SVG' },
+                    { value: "png", label: "PNG" },
+                    { value: "jpg", label: "JPG" },
+                    { value: "svg", label: "SVG" },
                   ]}
                 />
               </div>
@@ -1273,7 +1364,9 @@ export function ColorPaletteExtractor() {
                 disabled={exporting || reExtracting || colors.length === 0}
                 onClick={doExport}
               >
-                {exporting ? 'Exporting…' : `Export as ${exportFormat.toUpperCase()}`}
+                {exporting
+                  ? "Exporting…"
+                  : `Export as ${exportFormat.toUpperCase()}`}
               </Button>
             </div>
           </div>
@@ -1301,13 +1394,13 @@ export function ColorPaletteExtractor() {
         </div>
       </aside>
     </div>
-  )
+  );
 }
 
 export const colorPaletteExtractorDefinition: ToolDefinition = {
-  id: 'palette',
-  name: 'Extract Color Palette',
-  description: 'Extract and refine a reusable palette from any image.',
+  id: "palette",
+  name: "Extract Color Palette",
+  description: "Extract and refine a reusable palette from any image.",
   icon: PaletteIcon,
   component: ColorPaletteExtractor,
-}
+};

@@ -1,5 +1,5 @@
-import { tools } from '@/tools/registry'
-import type { ToolId } from '@/tools/types'
+import { tools } from "@/tools/registry";
+import type { ToolId } from "@/tools/types";
 
 export function Launcher({ onOpen }: { onOpen: (id: ToolId) => void }) {
   return (
@@ -24,5 +24,5 @@ export function Launcher({ onOpen }: { onOpen: (id: ToolId) => void }) {
         ))}
       </div>
     </div>
-  )
+  );
 }
