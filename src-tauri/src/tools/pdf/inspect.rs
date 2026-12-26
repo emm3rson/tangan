@@ -172,7 +172,7 @@ pub fn inspect_pdf_file_for_optimization(path: &str, size: u64) -> InputFile {
 
   // Check encryption before commands that require opening the document so a
   // protected PDF receives the specific, actionable validation message.
-  match is_pdf_encrypted(&qpdf, Path::new(path)) {
+  match is_pdf_encrypted(&qpdf, Path::new(path), &|| false) {
     Ok(true) => {
       let mut file = base;
       file.status = "invalid".into();
@@ -190,7 +190,7 @@ pub fn inspect_pdf_file_for_optimization(path: &str, size: u64) -> InputFile {
   }
 
   // Page limit via qpdf.
-  match get_pdf_page_count(&qpdf, Path::new(path)) {
+  match get_pdf_page_count(&qpdf, Path::new(path), &|| false) {
     Ok(count) if count > MAX_PDF_PAGES => {
       let mut file = base;
       file.status = "invalid".into();
@@ -210,7 +210,7 @@ pub fn inspect_pdf_file_for_optimization(path: &str, size: u64) -> InputFile {
   }
 
   // Signature field check.
-  match has_signature_field(&qpdf, Path::new(path)) {
+  match has_signature_field(&qpdf, Path::new(path), &|| false) {
     Ok(true) => {
       let mut file = base;
       file.status = "invalid".into();
@@ -240,12 +240,24 @@ fn map_qpdf_inspection_error(err: ProcessingError) -> String {
   }
 }
 
-fn get_pdf_page_count(qpdf_bin: &Path, pdf: &Path) -> Result<u32, ProcessingError> {
-  let output = command(qpdf_bin)
-    .arg("--show-npages")
-    .arg(pdf)
-    .output()
-    .map_err(|_| ProcessingError::pdf_engine_unavailable("Could not start PDF engine"))?;
+fn probe_error(error: std::io::Error) -> ProcessingError {
+  if error.kind() == std::io::ErrorKind::FileTooLarge {
+    ProcessingError::limit_exceeded("PDF inspection report exceeds 32 MiB")
+  } else {
+    ProcessingError::pdf_engine_unavailable("Could not run PDF engine")
+  }
+}
+
+fn get_pdf_page_count(
+  qpdf_bin: &Path,
+  pdf: &Path,
+  canceled: &dyn Fn() -> bool,
+) -> Result<u32, ProcessingError> {
+  let output = crate::services::process::probe_output(
+    command(qpdf_bin).arg("--show-npages").arg(pdf),
+    canceled,
+  )
+  .map_err(probe_error)?;
   if !output.status.success() {
     return Err(ProcessingError::invalid_pdf("This PDF could not be opened"));
   }
@@ -256,12 +268,16 @@ fn get_pdf_page_count(qpdf_bin: &Path, pdf: &Path) -> Result<u32, ProcessingErro
     .map_err(|_| ProcessingError::invalid_pdf("This PDF could not be opened"))
 }
 
-pub fn is_pdf_encrypted(qpdf_bin: &Path, pdf: &Path) -> Result<bool, ProcessingError> {
-  let output = command(qpdf_bin)
-    .arg("--is-encrypted")
-    .arg(pdf)
-    .output()
-    .map_err(|_| ProcessingError::pdf_engine_unavailable("Could not start PDF engine"))?;
+pub fn is_pdf_encrypted(
+  qpdf_bin: &Path,
+  pdf: &Path,
+  canceled: &dyn Fn() -> bool,
+) -> Result<bool, ProcessingError> {
+  let output = crate::services::process::probe_output(
+    command(qpdf_bin).arg("--is-encrypted").arg(pdf),
+    canceled,
+  )
+  .map_err(probe_error)?;
   // qpdf --is-encrypted: 0 = encrypted, 2 = not encrypted. Any warning or
   // diagnostic output is rejected so damaged files are never silently accepted.
   if output.status.success() {
@@ -280,12 +296,23 @@ pub fn is_pdf_encrypted(qpdf_bin: &Path, pdf: &Path) -> Result<bool, ProcessingE
   Err(ProcessingError::invalid_pdf("This PDF could not be opened"))
 }
 
-pub fn has_signature_field(qpdf_bin: &Path, pdf: &Path) -> Result<bool, ProcessingError> {
-  let output = command(qpdf_bin)
-    .args(["--json", "--json-key=acroform"])
-    .arg(pdf)
-    .output()
-    .map_err(|_| ProcessingError::pdf_engine_unavailable("Could not start PDF engine"))?;
+pub fn has_signature_field(
+  qpdf_bin: &Path,
+  pdf: &Path,
+  canceled: &dyn Fn() -> bool,
+) -> Result<bool, ProcessingError> {
+  let output = crate::services::process::probe_output(
+    command(qpdf_bin)
+      .args([
+        "--json=2",
+        "--json-key=acroform",
+        "--json-key=qpdf",
+        "--json-stream-data=none",
+      ])
+      .arg(pdf),
+    canceled,
+  )
+  .map_err(probe_error)?;
   if !output.status.success() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     if stderr.contains("invalid password") {
@@ -296,27 +323,50 @@ pub fn has_signature_field(qpdf_bin: &Path, pdf: &Path) -> Result<bool, Processi
     // Treat warnings as invalid (corrupt) rather than silent repair.
     return Err(ProcessingError::invalid_pdf("This PDF could not be opened"));
   }
-  let stdout = String::from_utf8_lossy(&output.stdout);
-  let json: serde_json::Value = serde_json::from_str(&stdout)
+  let json: serde_json::Value = serde_json::from_slice(&output.stdout)
     .map_err(|_| ProcessingError::invalid_pdf("This PDF could not be opened"))?;
-  let fields = json
-    .get("acroform")
-    .and_then(|v| v.get("fields"))
-    .and_then(|v| v.as_array());
-  if let Some(fields) = fields {
-    for field in fields {
-      if let Some(ft) = field.get("fieldtype").and_then(|v| v.as_str()) {
-        if ft == "/Sig" {
-          return Ok(true);
-        }
+  let objects = json["qpdf"][1]
+    .as_object()
+    .ok_or_else(|| ProcessingError::invalid_pdf("Missing PDF object report"))?;
+  // qpdf's widget list misses fields without annotations. Inspect direct and
+  // indirect dictionaries too, including inherited /FT on parent fields.
+  fn signed(
+    value: &serde_json::Value,
+    objects: &serde_json::Map<String, serde_json::Value>,
+  ) -> bool {
+    match value {
+      serde_json::Value::Array(items) => items.iter().any(|v| signed(v, objects)),
+      serde_json::Value::Object(dict) => {
+        let resolve = |v: &serde_json::Value| {
+          v.as_str()
+            .and_then(|id| objects.get(&format!("obj:{id}")))
+            .and_then(|obj| obj.get("value"))
+        };
+        let ft = dict.get("/FT");
+        ft.is_some_and(|v| resolve(v).unwrap_or(v) == "/Sig")
+          || dict.get("/Perms").is_some_and(|v| {
+            let perms = resolve(v).unwrap_or(v);
+            perms.get("/DocMDP").is_some() || perms.get("/UR3").is_some()
+          })
+          || dict.values().any(|v| signed(v, objects))
       }
+      _ => false,
     }
   }
-  Ok(false)
+  Ok(
+    json["acroform"]["fields"]
+      .as_array()
+      .is_some_and(|fields| fields.iter().any(|f| f["fieldtype"] == "/Sig"))
+      || objects.values().any(|v| signed(v, objects)),
+  )
 }
 
 // Exposed for processing revalidation (not via InputFile).
-pub fn validate_pdf_for_optimization(qpdf_bin: &Path, path: &Path) -> Result<(), ProcessingError> {
+pub fn validate_pdf_for_optimization(
+  qpdf_bin: &Path,
+  path: &Path,
+  canceled: &dyn Fn() -> bool,
+) -> Result<(), ProcessingError> {
   let meta = std::fs::metadata(path).map_err(|_| {
     if !path.exists() {
       ProcessingError::file_not_found("File not found")
@@ -358,13 +408,13 @@ pub fn validate_pdf_for_optimization(qpdf_bin: &Path, path: &Path) -> Result<(),
     return Err(ProcessingError::invalid_pdf("Not a valid PDF file"));
   }
 
-  if is_pdf_encrypted(qpdf_bin, path)? {
+  if is_pdf_encrypted(qpdf_bin, path, canceled)? {
     return Err(ProcessingError::encrypted_pdf(
       "PDF is password-protected or encrypted",
     ));
   }
 
-  let pages = get_pdf_page_count(qpdf_bin, path)?;
+  let pages = get_pdf_page_count(qpdf_bin, path, canceled)?;
   if pages == 0 {
     return Err(ProcessingError::invalid_pdf("No pages found in PDF"));
   }
@@ -375,7 +425,7 @@ pub fn validate_pdf_for_optimization(qpdf_bin: &Path, path: &Path) -> Result<(),
     )));
   }
 
-  if has_signature_field(qpdf_bin, path)? {
+  if has_signature_field(qpdf_bin, path, canceled)? {
     return Err(ProcessingError::invalid_pdf(
       "PDF contains a digital signature and cannot be optimized",
     ));

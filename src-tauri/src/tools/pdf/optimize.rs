@@ -213,7 +213,13 @@ where
     let original_size = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
 
     // Revalidate constraints at processing boundary (frontend inspection is not trusted).
-    if let Err(err) = super::inspect::validate_pdf_for_optimization(&qpdf_bin, file) {
+    if let Err(err) = super::inspect::validate_pdf_for_optimization(&qpdf_bin, file, &|| {
+      is_cancel_requested(&request.job_id)
+    }) {
+      if is_cancel_requested(&request.job_id) {
+        canceled = true;
+        break;
+      }
       items.push(OptimizePdfFileResult {
         source_path,
         outcome: PdfOptimizeOutcome::Failed,
@@ -822,9 +828,43 @@ mod tests {
     let dir = temp_dir();
     let pdf = dir.join("nosig.pdf");
     write_minimal_pdf(&pdf, "no signature");
-    let has_sig = super::super::inspect::has_signature_field(&bin, &pdf).unwrap();
+    let has_sig = super::super::inspect::has_signature_field(&bin, &pdf, &|| false).unwrap();
     assert!(!has_sig);
     std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn detects_permissions_and_signature_fields_without_widgets() {
+    use lopdf::{dictionary, Document};
+    let Some(bin) = staged_qpdf() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base.pdf");
+    write_minimal_pdf(&base, "catalog");
+    for key in ["DocMDP", "UR3", "Fields", "Text"] {
+      let mut doc = Document::load(&base).unwrap();
+      let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+      let (name, dict) = if key == "Fields" || key == "Text" {
+        let field = doc.add_object(dictionary! {"FT"=> if key=="Text" {"Tx"} else {"Sig"}});
+        ("AcroForm", dictionary! {"Fields"=>vec![field.into()]})
+      } else {
+        let sig = doc.add_object(dictionary! {"Type"=>"Sig"});
+        ("Perms", dictionary! {key=>sig})
+      };
+      let id = doc.add_object(dict);
+      doc
+        .get_object_mut(root)
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .set(name, id);
+      let path = dir.path().join(format!("{key}.pdf"));
+      doc.save(&path).unwrap();
+      assert_eq!(
+        super::super::inspect::has_signature_field(&bin, &path, &|| false).unwrap(),
+        key != "Text",
+        "{key}"
+      );
+    }
   }
 
   #[test]
@@ -895,7 +935,7 @@ mod tests {
     let signed = dir.join("nested-sig.pdf");
     doc.save(&signed).unwrap();
 
-    assert!(super::super::inspect::has_signature_field(&bin, &signed).unwrap());
+    assert!(super::super::inspect::has_signature_field(&bin, &signed, &|| false).unwrap());
     std::fs::remove_dir_all(&dir).unwrap();
   }
 
@@ -924,9 +964,9 @@ mod tests {
       "encrypt failed: {:?}",
       String::from_utf8_lossy(&out.stderr)
     );
-    let plain_enc = super::super::inspect::is_pdf_encrypted(&bin, &plain).unwrap();
+    let plain_enc = super::super::inspect::is_pdf_encrypted(&bin, &plain, &|| false).unwrap();
     assert!(!plain_enc);
-    let enc_enc = super::super::inspect::is_pdf_encrypted(&bin, &enc).unwrap();
+    let enc_enc = super::super::inspect::is_pdf_encrypted(&bin, &enc, &|| false).unwrap();
     assert!(enc_enc);
     std::fs::remove_dir_all(&dir).unwrap();
   }

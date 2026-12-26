@@ -158,6 +158,9 @@ if (-not $SkipChecks) {
   npm run typecheck
   if ($LASTEXITCODE -ne 0) { throw "typecheck failed" }
 
+  npm run format:check
+  if ($LASTEXITCODE -ne 0) { throw "format check failed" }
+
   Write-Host "  npm run lint..." -ForegroundColor DarkGray
   npm run lint
   if ($LASTEXITCODE -ne 0) { throw "lint failed" }

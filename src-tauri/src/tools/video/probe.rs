@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use serde_json::Value;
 
@@ -75,24 +74,37 @@ impl ProbedVideo {
 
 /// Runs ffprobe against a file and parses its JSON report.
 pub fn run_probe(ffprobe: &Path, path: &Path) -> Result<ProbedVideo, ProcessingError> {
-  let output = command(ffprobe)
-    .args([
-      "-v",
-      "error",
-      "-print_format",
-      "json",
-      "-show_format",
-      "-show_streams",
-      "-protocol_whitelist",
-      "file",
-      "-i",
-    ])
-    .arg(path)
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .output()
-    .map_err(|_| ProcessingError::video_engine_unavailable("Could not start ffprobe"))?;
+  run_probe_cancelable(ffprobe, path, &|| false)
+}
+
+pub fn run_probe_cancelable(
+  ffprobe: &Path,
+  path: &Path,
+  canceled: &dyn Fn() -> bool,
+) -> Result<ProbedVideo, ProcessingError> {
+  let output = crate::services::process::probe_output(
+    command(ffprobe)
+      .args([
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+      ])
+      .arg(path),
+    canceled,
+  )
+  .map_err(|error| {
+    if error.kind() == std::io::ErrorKind::FileTooLarge {
+      ProcessingError::limit_exceeded("Video inspection report exceeds 32 MiB")
+    } else {
+      ProcessingError::video_engine_unavailable("Could not run ffprobe")
+    }
+  })?;
 
   if !output.status.success() {
     return Err(ProcessingError::invalid_video(INVALID_VIDEO_MESSAGE));

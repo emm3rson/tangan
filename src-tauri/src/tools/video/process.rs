@@ -176,7 +176,13 @@ where
     let source_path = file.to_string_lossy().into_owned();
     let original_size = std::fs::metadata(file).map(|meta| meta.len()).unwrap_or(0);
 
-    let source_probe = match probe::run_probe(&binaries.ffprobe, file) {
+    let source_probe = match probe::run_probe_cancelable(&binaries.ffprobe, file, &|| {
+      is_cancel_requested(&request.job_id)
+    }) {
+      _ if is_cancel_requested(&request.job_id) => {
+        canceled = true;
+        break;
+      }
       Ok(probed) => probed,
       Err(error) => {
         items.push(FileResult {
@@ -405,7 +411,11 @@ fn encode_file(
   let output_size = std::fs::metadata(partial)
     .map(|meta| meta.len())
     .unwrap_or(0);
-  let output_valid = output_size > 0 && probe::run_probe(&binaries.ffprobe, partial).is_ok();
+  let output_valid = output_size > 0
+    && probe::run_probe_cancelable(&binaries.ffprobe, partial, &|| {
+      is_cancel_requested(&request.job_id)
+    })
+    .is_ok();
 
   if is_cancel_requested(&request.job_id) {
     return EncodeOutcome::Canceled;
