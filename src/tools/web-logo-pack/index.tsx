@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button, Checkbox, ProgressBar, cx } from '@/components/ui'
 import {
   AlertIcon,
@@ -150,79 +150,115 @@ export function WebLogoPack() {
     useState<InvalidReason>('non-square')
   const [presets, setPresets] =
     useState<LogoAssetDefinition[]>(FALLBACK_PRESETS)
-  const savedIds = new Set(tool.webLogoPack?.selectedAssets ?? [])
-
-  const toAssetRows = (list: LogoAssetDefinition[]): AssetRow[] =>
-    list.map((preset) => ({
+  const [selectedOverride, setSelectedOverride] = useState<string[]>()
+  const savedAssets = tool.webLogoPack?.selectedAssets
+  const assets = useMemo<AssetRow[]>(() => {
+    const savedSet =
+      selectedOverride !== undefined
+        ? new Set(selectedOverride)
+        : savedAssets && savedAssets.length > 0
+          ? new Set(savedAssets)
+          : null
+    return presets.map((preset) => ({
       ...toAssetRow(preset),
-      on:
-        savedIds.size > 0
-          ? savedIds.has(preset.id)
-          : preset.defaultEnabled,
+      on: savedSet ? savedSet.has(preset.id) : preset.defaultEnabled,
     }))
-
-  const [assets, setAssets] = useState<AssetRow[]>(() =>
-    toAssetRows(FALLBACK_PRESETS)
-  )
+  }, [presets, savedAssets, selectedOverride])
   const [progress, setProgress] = useState(0)
   const [result, setResult] = useState<GenerateLogoPackResult>()
   const [error, setError] = useState<string>()
   const [snippetOpen, setSnippetOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const intakeGenerationRef = useRef(0)
+  const phaseRef = useRef<Phase>('empty')
+
+  const updatePhase = (next: Phase) => {
+    phaseRef.current = next
+    setPhase(next)
+  }
+  const intakeIsActive = () =>
+    phaseRef.current !== 'processing' && phaseRef.current !== 'done'
 
   const persistAssets = (next: AssetRow[]) => {
-    setAssets(next)
-    setToolPrefs('webLogoPack', {
-      selectedAssets: next.filter((asset) => asset.on).map((asset) => asset.id),
-    })
+    const nextIds = next.filter((asset) => asset.on).map((asset) => asset.id)
+    setSelectedOverride(nextIds)
+    setToolPrefs('webLogoPack', { selectedAssets: nextIds })
   }
 
   const selected = assets.filter((asset) => asset.on)
 
   useEffect(() => {
+    let active = true
     desktop
       .getLogoPresets()
       .then((list) => {
-        if (list.length > 0) {
-          setPresets(list)
-          setAssets(toAssetRows(list))
-        }
+        if (active && list.length > 0) setPresets(list)
       })
       .catch(() => {})
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+    }
   }, [])
 
   const load = async (paths?: string[]) => {
-    const selectedFiles = paths ?? (await desktop.pickFiles('logo'))
-    if (selectedFiles.length === 0) return
-    const [file] = await desktop.inspectFiles(selectedFiles)
-    setSource(file)
-    setPreviewError(false)
-    const isSvg = file.extension.toLowerCase() === 'svg'
-    if (file.status === 'invalid') {
-      setInvalidReason('unsupported')
-      setPhase('invalid')
-      return
+    if (!intakeIsActive()) return
+    const intakeGeneration = intakeGenerationRef.current
+    try {
+      const selectedFiles = paths ?? (await desktop.pickFiles('logo'))
+      if (
+        selectedFiles.length === 0 ||
+        intakeGeneration !== intakeGenerationRef.current ||
+        !intakeIsActive()
+      )
+        return
+      const inspected = await desktop.inspectFiles(selectedFiles)
+      if (intakeGeneration !== intakeGenerationRef.current || !intakeIsActive())
+        return
+      const [file] = inspected
+      if (!file) {
+        setError('Could not inspect the selected file.')
+        return
+      }
+      setSource(file)
+      setPreviewError(false)
+      const isSvg = file.extension.toLowerCase() === 'svg'
+      if (file.status === 'invalid') {
+        setInvalidReason('unsupported')
+        updatePhase('invalid')
+        return
+      }
+      if (!isSvg && file.width !== file.height) {
+        setInvalidReason('non-square')
+        updatePhase('invalid')
+        return
+      }
+      if (!isSvg && file.width < 512) {
+        setInvalidReason('too-small')
+        updatePhase('invalid')
+        return
+      }
+      setError(undefined)
+      updatePhase('valid')
+    } catch (e) {
+      if (intakeGeneration === intakeGenerationRef.current && intakeIsActive()) {
+        setError(getErrorMessage(e))
+      }
     }
-    if (!isSvg && file.width !== file.height) {
-      setInvalidReason('non-square')
-      setPhase('invalid')
-      return
-    }
-    if (!isSvg && file.width < 512) {
-      setInvalidReason('too-small')
-      setPhase('invalid')
-      return
-    }
-    setError(undefined)
-    setPhase('valid')
   }
 
   const reset = () => {
-    setPhase('empty')
+    intakeGenerationRef.current += 1
+    updatePhase('empty')
     setSource(undefined)
     setPreviewError(false)
-    setAssets(toAssetRows(presets))
+    setSelectedOverride(undefined)
     setProgress(0)
     setResult(undefined)
     setError(undefined)
@@ -233,7 +269,7 @@ export function WebLogoPack() {
     const destination = exportPath || (await chooseExportPath())
     if (!destination) return
     setError(undefined)
-    setPhase('processing')
+    updatePhase('processing')
     setProgress(0)
 
     const onProgress = ({
@@ -242,7 +278,7 @@ export function WebLogoPack() {
     }: {
       completed: number
       total: number
-    }) => setProgress(Math.round((completed / total) * 100))
+    }) => setProgress(total > 0 ? Math.round((completed / total) * 100) : 0)
 
     try {
       const next = await desktop.generateLogoPack(
@@ -254,9 +290,9 @@ export function WebLogoPack() {
         onProgress
       )
       setResult(next)
-      setPhase('done')
+      updatePhase('done')
     } catch (e) {
-      setPhase('valid')
+      updatePhase('valid')
       setError(getErrorMessage(e))
     }
   }
@@ -267,6 +303,14 @@ export function WebLogoPack() {
   if (phase === 'empty') {
     return (
       <div className="mx-auto max-w-[560px] pt-6">
+        {error && (
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
+            {error}
+          </div>
+        )}
         <DropZone
           onAdd={load}
           hint={
@@ -360,7 +404,13 @@ export function WebLogoPack() {
                   onClick={async () => {
                     await navigator.clipboard?.writeText(snippet)
                     setCopied(true)
-                    setTimeout(() => setCopied(false), 1600)
+                    if (copyTimerRef.current !== null) {
+                      clearTimeout(copyTimerRef.current)
+                    }
+                    copyTimerRef.current = setTimeout(() => {
+                      copyTimerRef.current = null
+                      setCopied(false)
+                    }, 1600)
                   }}
                 >
                   {copied ? 'Copied' : 'Copy snippet'}
@@ -378,6 +428,8 @@ export function WebLogoPack() {
         >
           {!isAllFailed && <div className="mt-6 rounded-[var(--radius)] border border-border bg-card/60 overflow-hidden">
             <button
+              type="button"
+              aria-expanded={snippetOpen}
               onClick={() => setSnippetOpen(!snippetOpen)}
               className="flex w-full items-center justify-between px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
@@ -466,7 +518,7 @@ export function WebLogoPack() {
 
       <section>
         {processing ? (
-          <div className="mb-3.5">
+          <div className="mb-3.5" role="status" aria-live="polite" aria-busy="true">
             <div className="flex items-center justify-between mb-2">
               <span className="text-[13.5px] font-medium">
                 Generating assets…
@@ -505,7 +557,10 @@ export function WebLogoPack() {
         )}
 
         {error && !processing && (
-          <div className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger">
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
             {error}
           </div>
         )}

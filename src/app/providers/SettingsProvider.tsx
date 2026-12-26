@@ -3,6 +3,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -56,6 +57,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
   })
   const [settingsLoaded, setSettingsLoaded] = useState(false)
+  // Edits made before native settings finish loading must win over stored values.
+  const pendingEditsRef = useRef<{
+    theme?: ThemeMode
+    exportPath?: string
+    tool: ToolPrefs
+  }>({ tool: {} })
+  const loadedRef = useRef(false)
 
   const [systemDark, setSystemDark] = useState(
     () => matchMedia('(prefers-color-scheme: dark)').matches
@@ -82,12 +90,27 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     let active = true
     void loadSettings().then((stored) => {
       if (!active) return
+      const pending = pendingEditsRef.current
+      pendingEditsRef.current = { tool: {} }
+      loadedRef.current = true
       if (stored.theme || stored.exportPath || stored.tool) {
-        setSettings((current) => ({
-          ...current,
-          ...stored,
-          tool: { ...current.tool, ...stored.tool },
-        }))
+        setSettings((current) => {
+          const tool: ToolPrefs = { ...current.tool, ...stored.tool }
+          for (const section of Object.keys(pending.tool) as ToolSection[]) {
+            Object.assign(tool, {
+              [section]: { ...tool[section], ...pending.tool[section] },
+            })
+          }
+          return {
+            ...current,
+            ...stored,
+            ...(pending.theme !== undefined && { theme: pending.theme }),
+            ...(pending.exportPath !== undefined && {
+              exportPath: pending.exportPath,
+            }),
+            tool,
+          }
+        })
       }
       setSettingsLoaded(true)
     })
@@ -98,7 +121,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!settingsLoaded) return
-    localStorage.setItem(CACHE_KEY, JSON.stringify(settings))
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(settings))
+    } catch {
+      // The native store remains the source of truth when the cache is unavailable.
+    }
     void saveSettings(settings)
   }, [settings, settingsLoaded])
 
@@ -106,23 +133,33 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     () => ({
       ...settings,
       isDark,
-      setTheme: (theme) =>
-        setSettings((current) => ({ ...current, theme })),
+      setTheme: (theme) => {
+        if (!loadedRef.current) pendingEditsRef.current.theme = theme
+        setSettings((current) => ({ ...current, theme }))
+      },
       chooseExportPath: async () => {
         const exportPath = await desktop.pickFolder()
         if (exportPath) {
+          if (!loadedRef.current) pendingEditsRef.current.exportPath = exportPath
           setSettings((current) => ({ ...current, exportPath }))
         }
         return exportPath
       },
-      setToolPrefs: (section, values) =>
+      setToolPrefs: (section, values) => {
+        if (!loadedRef.current) {
+          const pending = pendingEditsRef.current.tool
+          Object.assign(pending, {
+            [section]: { ...pending[section], ...values },
+          })
+        }
         setSettings((current) => ({
           ...current,
           tool: {
             ...current.tool,
             [section]: { ...current.tool[section], ...values },
           },
-        })),
+        }))
+      },
     }),
     [settings, isDark]
   )

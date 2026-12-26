@@ -48,6 +48,15 @@ export function VideoProcessor() {
   const [error, setError] = useState<string>()
   const [cancelRequested, setCancelRequested] = useState(false)
   const jobIdRef = useRef<string>('')
+  const intakeGenerationRef = useRef(0)
+  const phaseRef = useRef<Phase>('empty')
+
+  const updatePhase = (next: Phase) => {
+    phaseRef.current = next
+    setPhase(next)
+  }
+  const intakeIsActive = () =>
+    phaseRef.current !== 'processing' && phaseRef.current !== 'done'
 
   const changeFormat = (next: VideoOutputFormat) => {
     setOutputFormat(next)
@@ -60,15 +69,32 @@ export function VideoProcessor() {
   }
 
   const addFiles = async (paths?: string[]) => {
-    const selected = paths ?? (await desktop.pickFiles('video'))
-    if (selected.length === 0) return
-    const inspected = await desktop.inspectVideos(selected)
-    if (inspected.length === 0) return
-    setFiles((prev) => appendUniqueByPath(prev, inspected))
-    setPhase('editing')
+    if (!intakeIsActive()) return
+    const intakeGeneration = intakeGenerationRef.current
+    try {
+      const selected = paths ?? (await desktop.pickFiles('video'))
+      if (
+        selected.length === 0 ||
+        intakeGeneration !== intakeGenerationRef.current ||
+        !intakeIsActive()
+      )
+        return
+      const inspected = await desktop.inspectVideos(selected)
+      if (intakeGeneration !== intakeGenerationRef.current || !intakeIsActive())
+        return
+      if (inspected.length === 0) return
+      setFiles((prev) => appendUniqueByPath(prev, inspected))
+      setError(undefined)
+      updatePhase('editing')
+    } catch (e) {
+      if (intakeGeneration === intakeGenerationRef.current && intakeIsActive()) {
+        setError(getErrorMessage(e))
+      }
+    }
   }
 
   const reset = () => {
+    intakeGenerationRef.current += 1
     setFiles([])
     setCompletedFiles(0)
     setTotalFiles(0)
@@ -77,7 +103,7 @@ export function VideoProcessor() {
     setResult(undefined)
     setError(undefined)
     setCancelRequested(false)
-    setPhase('empty')
+    updatePhase('empty')
   }
 
   const resetToEditing = () => {
@@ -88,7 +114,7 @@ export function VideoProcessor() {
     setResult(undefined)
     setError(undefined)
     setCancelRequested(false)
-    setPhase('editing')
+    updatePhase('editing')
   }
 
   const removeFile = (path: string) => {
@@ -112,7 +138,7 @@ export function VideoProcessor() {
     const jobId = crypto.randomUUID()
     jobIdRef.current = jobId
     setError(undefined)
-    setPhase('processing')
+    updatePhase('processing')
     setCurrentFile(undefined)
     setCurrentPercent(0)
     setCompletedFiles(0)
@@ -145,9 +171,9 @@ export function VideoProcessor() {
         onProgress
       )
       setResult({ ...batchResult, destination, outputFormat })
-      setPhase('done')
+      updatePhase('done')
     } catch (e) {
-      setPhase('editing')
+      updatePhase('editing')
       setCompletedFiles(0)
       setTotalFiles(0)
       setCurrentFile(undefined)
@@ -171,6 +197,14 @@ export function VideoProcessor() {
   if (phase === 'empty') {
     return (
       <div className="mx-auto max-w-[560px] pt-6">
+        {error && (
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
+            {error}
+          </div>
+        )}
         <DropZone
           onAdd={addFiles}
           label="Drop videos here"
@@ -331,7 +365,10 @@ export function VideoProcessor() {
         )}
 
         {error && (
-          <div className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger">
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
             {error}
           </div>
         )}

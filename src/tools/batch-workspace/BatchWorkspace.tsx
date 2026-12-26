@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Button, ProgressBar, Segmented, Slider, StepSlider } from '@/components/ui'
 import { FolderIcon, RotateCcwIcon } from '@/components/ui/icons'
 import { Completion, BeforeAfter } from '@/components/processing/Completion'
@@ -53,6 +53,15 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
     format: ImageFormat
   }>()
   const [error, setError] = useState<string>()
+  const intakeGenerationRef = useRef(0)
+  const phaseRef = useRef<Phase>('empty')
+
+  const updatePhase = (next: Phase) => {
+    phaseRef.current = next
+    setPhase(next)
+  }
+  const intakeIsActive = () =>
+    phaseRef.current !== 'processing' && phaseRef.current !== 'done'
 
   const changeFormat = (next: ImageFormat) => {
     setFormat(next)
@@ -74,31 +83,47 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
   }
 
   const addFiles = async (paths?: string[]) => {
-    const selected = paths ?? (await desktop.pickFiles(mode))
-    if (selected.length === 0) return
-    const inspected = await desktop.inspectFiles(selected)
-    if (inspected.length === 0) return
-    const processedInspected = inspected.map((file) => {
-      if (mode === 'compress' && file.extension.toLowerCase() === 'svg') {
-        return {
-          ...file,
-          status: 'invalid' as const,
-          error: 'SVG is not supported in Compress Images',
+    if (!intakeIsActive()) return
+    const intakeGeneration = intakeGenerationRef.current
+    try {
+      const selected = paths ?? (await desktop.pickFiles(mode))
+      if (
+        selected.length === 0 ||
+        intakeGeneration !== intakeGenerationRef.current ||
+        !intakeIsActive()
+      )
+        return
+      const inspected = await desktop.inspectFiles(selected)
+      if (intakeGeneration !== intakeGenerationRef.current || !intakeIsActive())
+        return
+      if (inspected.length === 0) return
+      const processedInspected = inspected.map((file) => {
+        if (mode === 'compress' && file.extension.toLowerCase() === 'svg') {
+          return {
+            ...file,
+            status: 'invalid' as const,
+            error: 'SVG is not supported in Compress Images',
+          }
         }
+        return file
+      })
+      setFiles((prev) => appendUniqueByPath(prev, processedInspected))
+      setError(undefined)
+      updatePhase('editing')
+    } catch (e) {
+      if (intakeGeneration === intakeGenerationRef.current && intakeIsActive()) {
+        setError(getErrorMessage(e))
       }
-      return file
-    })
-    setFiles((prev) => appendUniqueByPath(prev, processedInspected))
-    setError(undefined)
-    setPhase('editing')
+    }
   }
 
   const reset = () => {
+    intakeGenerationRef.current += 1
     setFiles([])
     setBatchProgress({ completed: 0, total: 0 })
     setResult(undefined)
     setError(undefined)
-    setPhase('empty')
+    updatePhase('empty')
   }
 
   const removeFile = (path: string) => {
@@ -125,7 +150,7 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
       const destination = exportPath || (await chooseExportPath())
       if (!destination) return
       setError(undefined)
-      setPhase('processing')
+      updatePhase('processing')
       setBatchProgress({ completed: 0, total: paths.length })
       const next =
         mode === 'convert'
@@ -151,9 +176,9 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
               onProgress
             )
       setResult({ ...next, destination, format })
-      setPhase('done')
+      updatePhase('done')
     } catch (e) {
-      setPhase('editing')
+      updatePhase('editing')
       setError(getErrorMessage(e))
     }
   }
@@ -176,6 +201,14 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
   if (phase === 'empty') {
     return (
       <div className="mx-auto max-w-[560px] pt-6">
+        {error && (
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
+            {error}
+          </div>
+        )}
         <DropZone
           onAdd={addFiles}
           hint={
@@ -293,7 +326,10 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
         )}
 
         {error && (
-          <div className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger">
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
             {error}
           </div>
         )}
@@ -384,7 +420,7 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
                   </span>
                 </div>
                 <div className="mt-3">
-                  <Slider value={quality} onChange={changeQuality} min={40} />
+                  <Slider value={quality} onChange={changeQuality} min={40} ariaLabel="Quality" />
                   <div className="mt-1 flex justify-between font-mono text-[10.5px] text-subtle-foreground">
                     <span>max compression</span>
                     <span>near-lossless</span>
@@ -406,7 +442,12 @@ export function BatchWorkspace({ mode }: { mode: 'convert' | 'compress' }) {
                   </span>
                 </div>
                 <div className="mt-3.5">
-                  <Slider value={quality} onChange={changeQuality} min={30} />
+                  <Slider
+                    value={quality}
+                    onChange={changeQuality}
+                    min={30}
+                    ariaLabel={showCompressPng ? 'JPG & WebP Quality' : 'Quality'}
+                  />
                   <div className="mt-1 flex justify-between font-mono text-[10.5px] text-subtle-foreground">
                     <span>max compression</span>
                     <span>near-lossless</span>

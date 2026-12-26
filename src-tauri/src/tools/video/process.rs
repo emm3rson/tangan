@@ -1,9 +1,9 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::errors::{ProcessingError, ProcessingErrorDto};
@@ -12,6 +12,8 @@ use crate::models::{
   VideoProcessingProgress,
 };
 use crate::services::export;
+use crate::services::jobs::JobRegistry;
+use crate::services::process::{command, lock};
 
 use super::args;
 use super::probe::{self, ProbedVideo, VideoBinaries};
@@ -23,52 +25,26 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 #[cfg(test)]
 const PARTIAL_EXTENSION_HINT: &str = "part-";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JobState {
-  Running,
-  CancelRequested,
-}
+static JOBS: JobRegistry = JobRegistry::new();
 
-static JOBS: OnceLock<Mutex<HashMap<String, JobState>>> = OnceLock::new();
-
-fn jobs() -> &'static Mutex<HashMap<String, JobState>> {
-  JOBS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
+#[cfg(test)]
 pub fn register_job(job_id: &str) {
-  jobs()
-    .lock()
-    .unwrap()
-    .insert(job_id.to_string(), JobState::Running);
+  JOBS.register(job_id);
 }
 
+#[cfg(test)]
 pub fn unregister_job(job_id: &str) {
-  jobs().lock().unwrap().remove(job_id);
+  JOBS.unregister(job_id);
 }
 
-/// Flips a running job into the cancel-requested state.
-/// Returns `false` when the job is unknown or already canceling.
+/// Requests cancellation of a job, including one that has not registered yet.
+/// Returns `false` only when the job is already canceling.
 pub fn cancel_job(job_id: &str) -> bool {
-  let mut map = jobs().lock().unwrap();
-  if let Some(state) = map.get_mut(job_id) {
-    if *state == JobState::Running {
-      *state = JobState::CancelRequested;
-      return true;
-    }
-  }
-  false
+  JOBS.cancel(job_id)
 }
 
 fn is_cancel_requested(job_id: &str) -> bool {
-  jobs().lock().unwrap().get(job_id) == Some(&JobState::CancelRequested)
-}
-
-struct JobGuard(String);
-
-impl Drop for JobGuard {
-  fn drop(&mut self) {
-    unregister_job(&self.0);
-  }
+  JOBS.is_cancel_requested(job_id)
 }
 
 /// One `-progress pipe:1` sample from FFmpeg's stdout.
@@ -113,7 +89,7 @@ struct BatchEmitter {
 
 impl BatchEmitter {
   fn snapshot(&self) {
-    let current = self.current_file.lock().unwrap().clone();
+    let current = lock(&self.current_file).clone();
     let (current_file, current_file_percent) = match current {
       Some((name, percent)) => (Some(name), Some(percent)),
       None => (None, None),
@@ -129,13 +105,13 @@ impl BatchEmitter {
   }
 
   fn start_file(&self, name: &str) {
-    *self.current_file.lock().unwrap() = Some((name.to_string(), 0.0));
+    *lock(&self.current_file) = Some((name.to_string(), 0.0));
     self.snapshot();
   }
 
   fn update_percent(&self, percent: f64) {
     {
-      let mut current = self.current_file.lock().unwrap();
+      let mut current = lock(&self.current_file);
       match current.as_mut() {
         Some((_, slot)) => *slot = percent,
         None => return,
@@ -145,7 +121,7 @@ impl BatchEmitter {
   }
 
   fn finish_file(&self) {
-    *self.current_file.lock().unwrap() = None;
+    *lock(&self.current_file) = None;
     self.snapshot();
   }
 }
@@ -178,8 +154,7 @@ pub fn run_batch<F>(
 where
   F: Fn(&VideoProcessingProgress) + Send + Sync + 'static,
 {
-  register_job(&request.job_id);
-  let _guard = JobGuard(request.job_id.clone());
+  let _guard = JOBS.start(&request.job_id);
 
   let emitter = Arc::new(BatchEmitter {
     job_id: request.job_id.clone(),
@@ -318,7 +293,7 @@ fn encode_file(
     partial,
   );
 
-  let mut child = match Command::new(&binaries.ffmpeg)
+  let mut child = match command(&binaries.ffmpeg)
     .args(&ffmpeg_args)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -364,7 +339,7 @@ fn encode_file(
     let reader = BufReader::new(stderr);
     for line in reader.lines() {
       let Ok(line) = line else { break };
-      let mut tail = stderr_writer.lock().unwrap();
+      let mut tail = lock(&stderr_writer);
       if tail.len() >= STDERR_TAIL_LINES {
         tail.pop_front();
       }
@@ -458,7 +433,7 @@ fn encode_file(
 }
 
 fn stderr_tail_message(tail: &Mutex<VecDeque<String>>) -> String {
-  let tail = tail.lock().unwrap();
+  let tail = lock(tail);
   tail.iter().cloned().collect::<Vec<_>>().join(" | ")
 }
 
@@ -593,7 +568,7 @@ mod tests {
 
   fn create_fixture(binaries: &VideoBinaries, dir: &Path, name: &str, spec: &[&str]) -> PathBuf {
     let path = dir.join(name);
-    let output = Command::new(&binaries.ffmpeg)
+    let output = command(&binaries.ffmpeg)
       .args(["-hide_banner", "-y", "-v", "error"])
       .args(spec)
       .arg(&path)
@@ -627,8 +602,42 @@ mod tests {
   // --- registry state machine ---
 
   #[test]
-  fn cancel_unknown_job_returns_false() {
-    assert!(!cancel_job("no-such-job-ever"));
+  fn cancel_before_registration_is_remembered() {
+    let job_id = unique_job_id();
+    assert!(cancel_job(&job_id));
+    register_job(&job_id);
+    assert!(
+      is_cancel_requested(&job_id),
+      "early cancel must not be lost"
+    );
+    unregister_job(&job_id);
+  }
+
+  #[test]
+  fn pre_canceled_batch_starts_no_files() {
+    let out = temp_dir();
+    let job_id = unique_job_id();
+    assert!(cancel_job(&job_id));
+    let binaries = VideoBinaries {
+      ffmpeg: PathBuf::from("missing-ffmpeg.exe"),
+      ffprobe: PathBuf::from("missing-ffprobe.exe"),
+    };
+    let request = request(
+      &job_id,
+      &out,
+      VideoOutputFormat::Mp4,
+      VideoQualityPreset::Balanced,
+      VideoResolutionPreset::Original,
+    );
+    let result = run_batch(&[out.join("a.mp4")], &out, &request, &binaries, noop_emit).unwrap();
+    assert_eq!(result.status, VideoBatchStatus::Canceled);
+    assert!(result.items.is_empty());
+    assert!(list_dir(&out).is_empty());
+    assert!(
+      !is_cancel_requested(&job_id),
+      "job is unregistered afterwards"
+    );
+    std::fs::remove_dir_all(&out).unwrap();
   }
 
   #[test]
@@ -1002,7 +1011,7 @@ mod tests {
       ],
     );
     let source = dir.join("rotated.mp4");
-    let remux = Command::new(&binaries.ffmpeg)
+    let remux = command(&binaries.ffmpeg)
       .args([
         "-hide_banner",
         "-y",

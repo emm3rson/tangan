@@ -32,16 +32,12 @@ export function colorsEqual(a: PaletteColor[], b: PaletteColor[]): boolean {
   return a.length === b.length && a.every((color, index) => sameColor(color, b[index]))
 }
 
-function sameColors(a: PaletteColor[], b: PaletteColor[]): boolean {
-  return colorsEqual(a, b)
-}
-
 function appendHistory(history: PaletteColor[][], colors: PaletteColor[]): PaletteColor[][] {
   return [...history, colors].slice(-MAX_HISTORY)
 }
 
 function commit(state: SessionState, next: PaletteColor[]): SessionState {
-  if (sameColors(state.present, next)) return state
+  if (colorsEqual(state.present, next)) return state
   return { ...state, present: next, past: appendHistory(state.past, state.present), future: [] }
 }
 
@@ -55,7 +51,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
       return { ...state, present: next }
     }
     case 'commitMove': {
-      if (sameColors(action.before, state.present)) return state
+      if (colorsEqual(action.before, state.present)) return state
       return { ...state, past: appendHistory(state.past, action.before), future: [] }
     }
     case 'add':

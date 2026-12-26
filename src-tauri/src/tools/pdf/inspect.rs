@@ -1,8 +1,8 @@
 use std::path::Path;
-use std::process::Command;
 
 use crate::errors::ProcessingError;
 use crate::models::InputFile;
+use crate::services::process::command;
 
 pub const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024; // 100 MiB
 pub const MAX_PDF_PAGES: u32 = 500;
@@ -241,7 +241,7 @@ fn map_qpdf_inspection_error(err: ProcessingError) -> String {
 }
 
 fn get_pdf_page_count(qpdf_bin: &Path, pdf: &Path) -> Result<u32, ProcessingError> {
-  let output = Command::new(qpdf_bin)
+  let output = command(qpdf_bin)
     .arg("--show-npages")
     .arg(pdf)
     .output()
@@ -257,7 +257,7 @@ fn get_pdf_page_count(qpdf_bin: &Path, pdf: &Path) -> Result<u32, ProcessingErro
 }
 
 pub fn is_pdf_encrypted(qpdf_bin: &Path, pdf: &Path) -> Result<bool, ProcessingError> {
-  let output = Command::new(qpdf_bin)
+  let output = command(qpdf_bin)
     .arg("--is-encrypted")
     .arg(pdf)
     .output()
@@ -281,7 +281,7 @@ pub fn is_pdf_encrypted(qpdf_bin: &Path, pdf: &Path) -> Result<bool, ProcessingE
 }
 
 pub fn has_signature_field(qpdf_bin: &Path, pdf: &Path) -> Result<bool, ProcessingError> {
-  let output = Command::new(qpdf_bin)
+  let output = command(qpdf_bin)
     .args(["--json", "--json-key=acroform"])
     .arg(pdf)
     .output()

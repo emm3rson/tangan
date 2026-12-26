@@ -234,17 +234,14 @@ export function TraceToSvg() {
       return
     }
     exportInFlightRef.current = true
-    invalidatePreview()
-    setError(undefined)
-    updatePhase('processing')
-    setProgress(0)
-    setCurrentFile(paths[0])
     try {
       const destination = exportPath || (await chooseExportPath())
-      if (!destination) {
-        updatePhase('editing')
-        return
-      }
+      if (!destination) return
+      invalidatePreview()
+      setError(undefined)
+      updatePhase('processing')
+      setProgress(0)
+      setCurrentFile(paths[0])
       setResultDestination(destination)
       const next = await desktop.traceImages(
         { files: paths, outputDirectory: destination, ...settings },

@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::Value;
 
 use crate::errors::ProcessingError;
 use crate::models::InputFile;
+use crate::services::process::command;
 
 pub const SUPPORTED_VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi"];
 
@@ -74,7 +75,7 @@ impl ProbedVideo {
 
 /// Runs ffprobe against a file and parses its JSON report.
 pub fn run_probe(ffprobe: &Path, path: &Path) -> Result<ProbedVideo, ProcessingError> {
-  let output = Command::new(ffprobe)
+  let output = command(ffprobe)
     .args([
       "-v",
       "error",

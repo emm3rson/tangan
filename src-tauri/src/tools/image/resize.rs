@@ -4,6 +4,8 @@ use image::GenericImageView;
 use crate::errors::ProcessingError;
 use crate::models::ResizeOptions;
 
+use super::{MAX_DIMENSION, MAX_PIXELS};
+
 /// Computes the target dimensions for a resize request.
 ///
 /// Returns `Ok(None)` when no resize applies (`Original`). `Dimensions` is
@@ -22,7 +24,7 @@ pub fn target_size(
           "Width and height must be greater than zero",
         ))
       } else {
-        Ok(Some((*width, *height)))
+        checked_target(*width, *height)
       }
     }
     ResizeOptions::Percentage { percentage } => {
@@ -35,10 +37,24 @@ pub fn target_size(
         let scale = f64::from(*percentage) / 100.0;
         let width = ((f64::from(width) * scale).round() as u32).max(1);
         let height = ((f64::from(height) * scale).round() as u32).max(1);
-        Ok(Some((width, height)))
+        checked_target(width, height)
       }
     }
   }
+}
+
+/// Rejects targets beyond the shared image guards so a resize can never
+/// allocate more than a decode would.
+fn checked_target(width: u32, height: u32) -> Result<Option<(u32, u32)>, ProcessingError> {
+  if width > MAX_DIMENSION
+    || height > MAX_DIMENSION
+    || u64::from(width) * u64::from(height) > MAX_PIXELS
+  {
+    return Err(ProcessingError::limit_exceeded(format!(
+      "Resized image would be too large: {width} × {height}"
+    )));
+  }
+  Ok(Some((width, height)))
 }
 
 /// Resizes an image to exact target dimensions with Lanczos3 resampling.
@@ -110,6 +126,58 @@ mod tests {
     )
     .unwrap_err();
     assert!(err.to_string().contains("greater than zero"));
+  }
+
+  #[test]
+  fn oversized_targets_are_rejected() {
+    let side = target_size(
+      (100, 100),
+      &ResizeOptions::Dimensions {
+        width: 20_000,
+        height: 10,
+        lock_aspect_ratio: false,
+      },
+    )
+    .unwrap_err();
+    assert!(matches!(
+      side,
+      crate::errors::ProcessingError::LimitExceeded { .. }
+    ));
+
+    let pixels = target_size(
+      (100, 100),
+      &ResizeOptions::Dimensions {
+        width: 9_000,
+        height: 9_000,
+        lock_aspect_ratio: false,
+      },
+    )
+    .unwrap_err();
+    assert!(matches!(
+      pixels,
+      crate::errors::ProcessingError::LimitExceeded { .. }
+    ));
+
+    let scaled = target_size(
+      (4_000, 4_000),
+      &ResizeOptions::Percentage { percentage: 1_000 },
+    )
+    .unwrap_err();
+    assert!(matches!(
+      scaled,
+      crate::errors::ProcessingError::LimitExceeded { .. }
+    ));
+
+    let at_limit = target_size(
+      (100, 100),
+      &ResizeOptions::Dimensions {
+        width: 8_000,
+        height: 8_000,
+        lock_aspect_ratio: false,
+      },
+    )
+    .unwrap();
+    assert_eq!(at_limit, Some((8_000, 8_000)));
   }
 
   #[test]

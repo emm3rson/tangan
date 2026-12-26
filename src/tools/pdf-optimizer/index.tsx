@@ -47,6 +47,15 @@ export function PdfOptimizer() {
   const [error, setError] = useState<string>()
   const [cancelRequested, setCancelRequested] = useState(false)
   const jobIdRef = useRef<string>('')
+  const intakeGenerationRef = useRef(0)
+  const phaseRef = useRef<Phase>('empty')
+
+  const updatePhase = (next: Phase) => {
+    phaseRef.current = next
+    setPhase(next)
+  }
+  const intakeIsActive = () =>
+    phaseRef.current !== 'processing' && phaseRef.current !== 'done'
 
   const changePreset = (next: PdfOptimizationPreset) => {
     setPreset(next)
@@ -54,15 +63,32 @@ export function PdfOptimizer() {
   }
 
   const addFiles = async (paths?: string[]) => {
-    const selected = paths ?? (await desktop.pickFiles('pdf'))
-    if (selected.length === 0) return
-    const inspected = await desktop.inspectPdfsForOptimization(selected)
-    if (inspected.length === 0) return
-    setFiles((prev) => appendUniqueByPath(prev, inspected))
-    setPhase('editing')
+    if (!intakeIsActive()) return
+    const intakeGeneration = intakeGenerationRef.current
+    try {
+      const selected = paths ?? (await desktop.pickFiles('pdf'))
+      if (
+        selected.length === 0 ||
+        intakeGeneration !== intakeGenerationRef.current ||
+        !intakeIsActive()
+      )
+        return
+      const inspected = await desktop.inspectPdfsForOptimization(selected)
+      if (intakeGeneration !== intakeGenerationRef.current || !intakeIsActive())
+        return
+      if (inspected.length === 0) return
+      setFiles((prev) => appendUniqueByPath(prev, inspected))
+      setError(undefined)
+      updatePhase('editing')
+    } catch (e) {
+      if (intakeGeneration === intakeGenerationRef.current && intakeIsActive()) {
+        setError(getErrorMessage(e))
+      }
+    }
   }
 
   const reset = () => {
+    intakeGenerationRef.current += 1
     setFiles([])
     setCompletedFiles(0)
     setTotalFiles(0)
@@ -71,7 +97,7 @@ export function PdfOptimizer() {
     setResult(undefined)
     setError(undefined)
     setCancelRequested(false)
-    setPhase('empty')
+    updatePhase('empty')
   }
 
   const resetToEditing = () => {
@@ -82,7 +108,7 @@ export function PdfOptimizer() {
     setResult(undefined)
     setError(undefined)
     setCancelRequested(false)
-    setPhase('editing')
+    updatePhase('editing')
   }
 
   const removeFile = (path: string) => {
@@ -102,7 +128,7 @@ export function PdfOptimizer() {
     const jobId = crypto.randomUUID()
     jobIdRef.current = jobId
     setError(undefined)
-    setPhase('processing')
+    updatePhase('processing')
     setCompletedFiles(0)
     setTotalFiles(validPaths.length)
     setRunTotal(validPaths.length)
@@ -133,9 +159,9 @@ export function PdfOptimizer() {
         onProgress
       )
       setResult({ ...batchResult, destination })
-      setPhase('done')
+      updatePhase('done')
     } catch (e) {
-      setPhase('editing')
+      updatePhase('editing')
       setCompletedFiles(0)
       setTotalFiles(0)
       setCurrentFile(undefined)
@@ -159,6 +185,14 @@ export function PdfOptimizer() {
   if (phase === 'empty') {
     return (
       <div className="mx-auto max-w-[560px] pt-6">
+        {error && (
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
+            {error}
+          </div>
+        )}
         <DropZone
           onAdd={addFiles}
           label="Drop PDFs here"
@@ -354,7 +388,10 @@ export function PdfOptimizer() {
         )}
 
         {error && (
-          <div className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger">
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
             {error}
           </div>
         )}

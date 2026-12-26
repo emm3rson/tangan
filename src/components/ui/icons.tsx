@@ -13,6 +13,7 @@ function Base({ size = 18, children, ...props }: IconProps & { children: ReactNo
       strokeWidth="1.6"
       strokeLinecap="round"
       strokeLinejoin="round"
+      aria-hidden={props['aria-label'] || props['aria-labelledby'] ? undefined : true}
       {...props}
     >
       {children}

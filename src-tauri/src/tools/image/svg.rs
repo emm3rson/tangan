@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
@@ -5,7 +6,7 @@ use image::DynamicImage;
 use resvg::tiny_skia;
 use resvg::usvg;
 
-use super::{MAX_DIMENSION, MAX_PIXELS};
+use super::{MAX_DIMENSION, MAX_PIXELS, MAX_SVG_BYTES};
 use crate::errors::ProcessingError;
 
 /// Process-wide font database initialized with system fonts once.
@@ -51,7 +52,16 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<usvg::Tree, ProcessingError> {
 
 /// Reads an SVG file from disk and parses it into a `usvg::Tree`.
 pub(crate) fn read_and_parse(path: &Path) -> Result<usvg::Tree, ProcessingError> {
-  let bytes = std::fs::read(path).map_err(|error| {
+  parse(&read_bytes(path)?)
+}
+
+/// Reads an SVG source file, rejecting files larger than `MAX_SVG_BYTES`.
+pub(crate) fn read_bytes(path: &Path) -> Result<Vec<u8>, ProcessingError> {
+  read_limited(path, MAX_SVG_BYTES)
+}
+
+fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ProcessingError> {
+  let map_error = |error: std::io::Error| {
     if error.kind() == std::io::ErrorKind::PermissionDenied {
       ProcessingError::permission_denied(format!(
         "Permission denied reading '{}': {error}",
@@ -68,9 +78,20 @@ pub(crate) fn read_and_parse(path: &Path) -> Result<usvg::Tree, ProcessingError>
         path.display()
       ))
     }
-  })?;
-
-  parse(&bytes)
+  };
+  let mut bytes = Vec::new();
+  std::fs::File::open(path)
+    .map_err(map_error)?
+    .take(limit + 1)
+    .read_to_end(&mut bytes)
+    .map_err(map_error)?;
+  if bytes.len() as u64 > limit {
+    return Err(ProcessingError::limit_exceeded(format!(
+      "SVG file is larger than {} MB",
+      limit / (1024 * 1024)
+    )));
+  }
+  Ok(bytes)
 }
 
 /// Returns the intrinsic `(width, height)` in pixels from the SVG tree.
@@ -91,7 +112,7 @@ fn pixmap_to_dynamic_image(
 ) -> Result<DynamicImage, ProcessingError> {
   let mut data = pixmap.take();
   // Demultiply in place: tiny_skia stores [r, g, b, a] where r, g, b <= a
-  for chunk in data.chunks_exact_mut(4) {
+  for chunk in data.as_chunks_mut::<4>().0 {
     let alpha = chunk[3];
     if alpha > 0 && alpha < 255 {
       let a_f = alpha as f32 / 255.0;
@@ -241,6 +262,20 @@ mod tests {
     // Bottom padding pixel (e.g. at y=95, x=50) should be transparent
     let bottom_pad = rgba.get_pixel(50, 95);
     assert_eq!(bottom_pad[3], 0, "Bottom padding should be transparent");
+  }
+
+  #[test]
+  fn svg_files_over_the_byte_limit_are_rejected_before_parsing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.svg");
+    std::fs::write(&path, vec![b' '; 2048]).unwrap();
+    assert!(read_limited(&path, 2048).is_ok());
+    let err = read_limited(&path, 2047).unwrap_err();
+    assert!(matches!(err, ProcessingError::LimitExceeded { .. }));
+    assert!(matches!(
+      read_bytes(&dir.path().join("missing.svg")).unwrap_err(),
+      ProcessingError::FileNotFound { .. }
+    ));
   }
 
   #[test]

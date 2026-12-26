@@ -117,11 +117,14 @@ fn inspect_webp(file: &mut InputFile, path: &str) {
 }
 
 fn inspect_svg(mut file: InputFile, path: &str) -> InputFile {
-  let bytes = match std::fs::read(path) {
+  let bytes = match crate::tools::image::svg::read_bytes(std::path::Path::new(path)) {
     Ok(bytes) => bytes,
-    Err(_) => {
+    Err(error) => {
       file.status = "invalid".into();
-      file.error = Some("Could not read file".into());
+      file.error = Some(match error {
+        crate::errors::ProcessingError::LimitExceeded { message } => message,
+        _ => "Could not read file".into(),
+      });
       return file;
     }
   };
@@ -225,6 +228,22 @@ mod tests {
     assert_eq!(file.width, 120);
     assert_eq!(file.height, 80);
     assert_eq!(file.extension, "svg");
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn oversized_svg_is_invalid_without_parsing() {
+    let dir = temp_dir();
+    let source = dir.join("huge.svg");
+    let size = crate::tools::image::MAX_SVG_BYTES as usize + 1;
+    std::fs::write(&source, vec![b' '; size]).unwrap();
+
+    let file = inspect_paths(vec![source.to_string_lossy().into_owned()]).remove(0);
+    assert_eq!(file.status, "invalid");
+    assert!(file
+      .error
+      .as_deref()
+      .is_some_and(|e| e.contains("larger than")));
     std::fs::remove_dir_all(&dir).unwrap();
   }
 

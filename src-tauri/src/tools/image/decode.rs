@@ -50,6 +50,7 @@ pub fn decode(source: &Path) -> Result<DynamicImage, ProcessingError> {
         ))
       })?;
       let (width, height) = decoder.dimensions();
+      check_size(width, height)?;
       let size = decoder.output_buffer_size().ok_or_else(|| {
         ProcessingError::invalid_image(format!("Image too large: {}", source.display()))
       })?;
@@ -189,6 +190,28 @@ mod tests {
       err,
       crate::errors::ProcessingError::InvalidImage { .. }
     ));
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn over_limit_webp_is_rejected_before_allocating() {
+    // Header-only lossless WebP declaring 16384 x 16384 (268 MP, over MAX_PIXELS).
+    let chunk: [u8; 6] = [0x2f, 0xff, 0xff, 0xff, 0x0f, 0x00];
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(4u32 + 8 + chunk.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(b"WEBP");
+    bytes.extend_from_slice(b"VP8L");
+    bytes.extend_from_slice(&5u32.to_le_bytes());
+    bytes.extend_from_slice(&chunk);
+    let dir = temp_dir();
+    let source = dir.join("huge.webp");
+    std::fs::write(&source, bytes).unwrap();
+    let err = decode(&source).unwrap_err();
+    assert!(
+      matches!(err, crate::errors::ProcessingError::InvalidImage { .. }),
+      "{err:?}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
   }
 

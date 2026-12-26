@@ -51,8 +51,14 @@ export function clientToNormalized(
   clientX: number,
   clientY: number
 ): Point {
-  const nx = clamp((clientX - containerLeft - content.left) / content.width, 0, 1)
-  const ny = clamp((clientY - containerTop - content.top) / content.height, 0, 1)
+  const nx =
+    content.width > 0
+      ? clamp((clientX - containerLeft - content.left) / content.width, 0, 1)
+      : 0
+  const ny =
+    content.height > 0
+      ? clamp((clientY - containerTop - content.top) / content.height, 0, 1)
+      : 0
   return { nx, ny }
 }
 

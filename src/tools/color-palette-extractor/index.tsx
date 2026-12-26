@@ -93,6 +93,14 @@ export function ColorPaletteExtractor() {
   const dragStartRef = useRef<PaletteColor[]>([])
   const draggingRef = useRef<number | null>(null)
   const lastRequestedCountRef = useRef(DEFAULT_COLORS)
+  const extractRequestRef = useRef(0)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   const selectedIndex = colors.length === 0 ? 0 : Math.min(selected, colors.length - 1)
   const selectedColor = colors[selectedIndex]
@@ -184,6 +192,7 @@ export function ColorPaletteExtractor() {
   }, [colors])
 
   const runExtract = async (file: InputFile, count: number) => {
+    const requestId = ++extractRequestRef.current
     lastRequestedCountRef.current = count
     setError(undefined)
     setPhase('extracting')
@@ -192,6 +201,7 @@ export function ColorPaletteExtractor() {
         sourcePath: file.path,
         targetCount: count,
       })
+      if (requestId !== extractRequestRef.current) return
       setResult(next)
       dispatch({ type: 'replace', colors: next.colors })
       setSelected(0)
@@ -200,6 +210,7 @@ export function ColorPaletteExtractor() {
       setExportedPath(undefined)
       setPhase('editing')
     } catch (e) {
+      if (requestId !== extractRequestRef.current) return
       setError(getErrorMessage(e))
       setPhase('error')
     }
@@ -207,27 +218,40 @@ export function ColorPaletteExtractor() {
 
   const load = async (paths?: string[], count?: number) => {
     const target = count ?? DEFAULT_COLORS
-    const selectedFiles = paths ?? (await desktop.pickFiles('palette'))
-    if (selectedFiles.length === 0) return
-    if (selectedFiles.length > 1) {
-      setSource(undefined)
-      setResult(undefined)
-      setInvalidReason('multiple')
-      setPhase('invalid')
-      return
+    try {
+      const selectedFiles = paths ?? (await desktop.pickFiles('palette'))
+      if (selectedFiles.length === 0) return
+      if (selectedFiles.length > 1) {
+        extractRequestRef.current += 1
+        setSource(undefined)
+        setResult(undefined)
+        setInvalidReason('multiple')
+        setPhase('invalid')
+        return
+      }
+      const [file] = await desktop.inspectFiles(selectedFiles)
+      if (!file) {
+        setError('Could not inspect the selected file.')
+        setPhase('error')
+        return
+      }
+      setSource(file)
+      if (file.status === 'invalid') {
+        extractRequestRef.current += 1
+        setResult(undefined)
+        setInvalidReason('unsupported')
+        setPhase('invalid')
+        return
+      }
+      await runExtract(file, target)
+    } catch (e) {
+      setError(getErrorMessage(e))
+      setPhase('error')
     }
-    const [file] = await desktop.inspectFiles(selectedFiles)
-    setSource(file)
-    if (file.status === 'invalid') {
-      setResult(undefined)
-      setInvalidReason('unsupported')
-      setPhase('invalid')
-      return
-    }
-    await runExtract(file, target)
   }
 
   const resetAll = () => {
+    extractRequestRef.current += 1
     setPhase('empty')
     setSource(undefined)
     setResult(undefined)
@@ -244,10 +268,12 @@ export function ColorPaletteExtractor() {
   }
 
   const replaceImage = () => {
+    extractRequestRef.current += 1
     setPhase('empty')
     setSource(undefined)
     setResult(undefined)
     setError(undefined)
+    setReExtracting(false)
     setExportFormat('png')
     setExportedPath(undefined)
     setAdding(false)
@@ -260,6 +286,7 @@ export function ColorPaletteExtractor() {
 
   const runReExtract = async (count: number) => {
     if (!source) return
+    const requestId = ++extractRequestRef.current
     const requested = Math.max(MIN_COLORS, Math.min(MAX_COLORS, count))
     lastRequestedCountRef.current = requested
     setReExtracting(true)
@@ -269,6 +296,7 @@ export function ColorPaletteExtractor() {
         sourcePath: source.path,
         targetCount: requested,
       })
+      if (requestId !== extractRequestRef.current) return
       setResult(next)
       dispatch({ type: 'replace', colors: next.colors })
       setSelected(0)
@@ -276,9 +304,10 @@ export function ColorPaletteExtractor() {
       setHoverLoupe(null)
       setExportedPath(undefined)
     } catch (e) {
+      if (requestId !== extractRequestRef.current) return
       setError(getErrorMessage(e))
     } finally {
-      setReExtracting(false)
+      if (requestId === extractRequestRef.current) setReExtracting(false)
     }
   }
 
@@ -500,6 +529,33 @@ export function ColorPaletteExtractor() {
     setLDraft(String(l))
   }
 
+  const handlePinKeyDown = (index: number, event: React.KeyboardEvent) => {
+    const step = event.shiftKey ? 0.05 : 0.01
+    let dx = 0
+    let dy = 0
+    if (event.key === 'ArrowLeft') dx = -step
+    else if (event.key === 'ArrowRight') dx = step
+    else if (event.key === 'ArrowUp') dy = -step
+    else if (event.key === 'ArrowDown') dy = step
+    else return
+
+    event.preventDefault()
+    const current = colors[index]
+    if (!current) return
+    const nx = clamp(current.x + dx, 0, 1)
+    const ny = clamp(current.y + dy, 0, 1)
+    const sampled = bufferRef.current
+      ? sampleNeighborhood(bufferRef.current, nx, ny)
+      : null
+    const nextRgb = sampled ?? current
+    setSelected(index)
+    dispatch({
+      type: 'edit',
+      index,
+      color: { r: nextRgb.r, g: nextRgb.g, b: nextRgb.b, x: nx, y: ny },
+    })
+  }
+
   const copyText = async (text: string, key: string) => {
     try {
       await navigator.clipboard?.writeText(text)
@@ -507,7 +563,11 @@ export function ColorPaletteExtractor() {
       // clipboard may be unavailable outside the app shell
     }
     setCopied(key)
-    setTimeout(() => setCopied((current) => (current === key ? null : current)), 1500)
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null
+      setCopied((current) => (current === key ? null : current))
+    }, 1500)
   }
 
   const doExport = async () => {
@@ -721,13 +781,17 @@ export function ColorPaletteExtractor() {
                 return (
                   <button
                     key={index}
+                    type="button"
                     aria-label={`Sample handle ${index + 1}: ${rgbToHex(color)}`}
                     aria-valuetext={rgbToHex(color)}
+                    aria-pressed={isSelected}
+                    aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
                     onPointerDown={(event) => beginDrag(index, event)}
                     onPointerMove={dragMove}
                     onPointerUp={endDrag}
                     onPointerCancel={endDrag}
                     onLostPointerCapture={endDrag}
+                    onKeyDown={(event) => handlePinKeyDown(index, event)}
                     onMouseEnter={() => setHoveredIndex(index)}
                     onMouseLeave={() => setHoveredIndex(null)}
                     onClick={(event) => {
@@ -756,17 +820,17 @@ export function ColorPaletteExtractor() {
               {/* Live Loupe / Tooltip (during Drag or Pick) */}
               {hoverLoupe && (
                 <div
-                  className="pointer-events-none absolute z-30 flex items-center gap-1.5 rounded-full border border-border/80 bg-popover/95 px-2.5 py-1 text-[11px] font-mono shadow-md backdrop-blur-sm -translate-x-1/2 -translate-y-[135%]"
+                  className="pointer-events-none absolute z-30 flex items-center gap-1.5 rounded-full border border-border-strong bg-elevated/95 px-2.5 py-1 text-[11px] font-mono shadow-md backdrop-blur-sm -translate-x-1/2 -translate-y-[135%]"
                   style={{
                     left: hoverLoupe.x,
                     top: hoverLoupe.y,
                   }}
                 >
                   <span
-                    className="h-3 w-3 rounded-full border border-black/20"
+                    className="h-3 w-3 rounded-full border border-border-strong"
                     style={{ backgroundColor: hoverLoupe.hex }}
                   />
-                  <span className="font-semibold text-popover-foreground">{hoverLoupe.hex}</span>
+                  <span className="font-semibold text-foreground">{hoverLoupe.hex}</span>
                 </div>
               )}
 
@@ -795,8 +859,8 @@ export function ColorPaletteExtractor() {
                   className="h-7 cursor-pointer appearance-none rounded-[var(--radius-sm)] border border-border bg-elevated pl-2.5 pr-6 font-mono text-[12px] font-medium text-foreground outline-none transition-colors hover:border-border-strong hover:bg-muted focus:ring-2 focus:ring-ring/45 disabled:pointer-events-none disabled:opacity-40"
                 >
                   {Array.from({ length: MAX_COLORS - MIN_COLORS + 1 }, (_, i) => i + MIN_COLORS).map((num) => (
-                    <option key={num} value={num} className="bg-popover text-popover-foreground">
-                      {num} {num === 1 ? 'color' : 'colors'}
+                    <option key={num} value={num} className="bg-elevated text-foreground">
+                      {num} colors
                     </option>
                   ))}
                 </select>
@@ -852,7 +916,12 @@ export function ColorPaletteExtractor() {
           </div>
 
           {reExtracting && (
-            <div className="border-t border-border/60 bg-muted/10 px-4 py-2 flex items-center gap-2 text-[12px] text-muted-foreground">
+            <div
+              role="status"
+              aria-live="polite"
+              aria-busy="true"
+              className="border-t border-border/60 bg-muted/10 px-4 py-2 flex items-center gap-2 text-[12px] text-muted-foreground"
+            >
               <SpinnerIcon size={13} className="animate-spin text-muted-foreground" />
               Re-extracting automatic palette…
             </div>
@@ -879,10 +948,12 @@ export function ColorPaletteExtractor() {
                 return (
                   <button
                     key={index}
+                    type="button"
                     onClick={() => setSelected(index)}
                     onMouseEnter={() => setHoveredIndex(index)}
                     onMouseLeave={() => setHoveredIndex(null)}
                     aria-label={`Select color ${index + 1}`}
+                    aria-pressed={isSelected}
                     className={cx(
                       'group relative flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-sm)] border bg-elevated text-left transition-all duration-150',
                       isSelected
@@ -915,7 +986,10 @@ export function ColorPaletteExtractor() {
       {/* Right Column: 340px Inspector & Export Hub */}
       <aside className="space-y-4">
         {error && (
-          <div className="rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger">
+          <div
+            role="alert"
+            className="rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
             {error}
           </div>
         )}

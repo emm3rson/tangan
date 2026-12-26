@@ -6,14 +6,14 @@ Tangan is a local-first Windows desktop utility application built with Tauri 2, 
 
 Tangan includes eight focused utilities:
 
-- **Image Converter**: Convert PNG, JPG, WebP, or SVG inputs to PNG, JPG, or WebP. Supports aspect-preserving resizing (fixed dimensions or percentage), lossy quality tuning, and lossless PNG optimization.
-- **Trace to SVG**: Turn PNG, JPG, and WebP artwork into SVG paths locally with VTracer. Compare a selected image with its trace before batch export, with color or black-and-white output, detail presets, and optional curve smoothing. Best for logos, icons, and illustrations; photographs become stylized artwork. Inputs are limited to 4 million pixels; resize larger images with Convert Images first.
-- **Image Compressor**: Format-aware file size reduction. Applies multi-step lossless optimization via `oxipng` for PNG files, and calibrated quality encoding for JPG and WebP.
-- **Web Logo Pack**: Generates a standard web asset pack from a single square raster image or vector SVG. Produces multi-resolution `favicon.ico` (16, 32, 48 px), standard PNG favicons (16x16, 32x32, 192x192, 512x512), and `apple-touch-icon.png`, accompanied by a ready-to-paste HTML snippet.
-- **PDF to Markdown**: Fast offline text and structure extraction from PDF documents to Markdown via `pdf-inspector`, with explicit markers for pages requiring OCR.
-- **Video Processor**: Batch transcode MP4, MOV, MKV, WebM, and AVI files to MP4 (H.264 + AAC) or WebM (VP9 + Opus) using bundled FFmpeg. Offers orientation-aware resolution caps, quality presets, intra-file progress tracking, and batch cancellation.
-- **Color Palette Extractor**: Deterministic Lab-space k-means color extraction from raster or SVG images into 3 to 12 swatch palettes. Features an interactive preview canvas with draggable pins, synchronized hex editing, undo and redo history, and export as PNG, JPG, or SVG palette sheets or formatted values (HEX, RGB, HSL, CSS, JSON).
-- **PDF Optimizer**: Batch optimize and compress PDF documents via bundled qpdf. Provides Lossless, Balanced, and Smaller File compression presets while preserving searchable text, form fields, links, and annotations.
+- **Image Converter**: Convert PNG, JPG, WebP, or SVG inputs to PNG, JPG, or WebP with aspect-preserving resizing and format-aware encoding.
+- **Trace to SVG**: Vectorize PNG, JPG, and WebP artwork locally with VTracer, with comparison preview, color or black-and-white output, detail presets, and optional curve smoothing. Limited to 4 million pixels; best for logos, icons, and illustrations.
+- **Image Compressor**: Format-aware reduction using lossless `oxipng` for PNG and calibrated quality encoding for JPG and WebP.
+- **Web Logo Pack**: Generate multi-resolution `favicon.ico` (16, 32, 48 px), PNG favicons (16x16, 32x32, 192x192, 512x512), `apple-touch-icon.png` (180x180), and an HTML snippet from a square raster image (minimum 512x512 px) or SVG.
+- **PDF to Markdown**: Offline PDF text and structure extraction via `pdf-inspector`, with explicit markers for pages requiring OCR.
+- **Video Processor**: Batch transcode MP4, MOV, MKV, WebM, and AVI to MP4 (H.264 + AAC) or WebM (VP9 + Opus) via bundled FFmpeg, with resolution caps, quality presets, progress, and cancellation.
+- **Color Palette Extractor**: Deterministic Lab-space k-means extraction (3 to 12 swatches) with interactive sample pins, hex editing, undo/redo, and sheet or token export (PNG, JPG, SVG, HEX, RGB, HSL, CSS, JSON).
+- **PDF Optimizer**: Batch optimize PDFs via bundled qpdf with Lossless, Balanced, and Smaller File presets while preserving text, forms, links, and annotations.
 
 ## Principles
 
@@ -39,7 +39,7 @@ Tangan includes eight focused utilities:
    ```bash
    npm run prepare:binaries
    ```
-   This PowerShell script downloads and verifies hash-pinned archives for FFmpeg and qpdf, extracting them to `src-tauri/resources/`.
+   These two PowerShell scripts (`prepare-ffmpeg.ps1` and `prepare-qpdf.ps1`) download and verify hash-pinned archives for FFmpeg and qpdf, extracting them to `src-tauri/resources/ffmpeg/` and `src-tauri/resources/qpdf/`.
 
 ## Commands
 
@@ -50,9 +50,9 @@ Tangan includes eight focused utilities:
 | `npm run build` | Type-check TypeScript and build the production frontend bundle |
 | `npm run test` | Run frontend unit and integration tests using Vitest |
 | `npm run test:release` | Verify release versioning and installer selection in temporary copies |
-| `npm run lint` | Run ESLint across frontend TypeScript sources |
+| `npm run lint` | Run ESLint across `src` (`--max-warnings 0`) |
 | `npm run typecheck` | Check TypeScript without building |
-| `npm run format:check` | Check frontend formatting with Prettier |
+| `npm run format:check` | Check formatting across `src/**/*.{ts,tsx,css}` with Prettier |
 | `npm run prepare:binaries` | Download and stage hash-pinned FFmpeg and qpdf runtime binaries |
 | `npm run tauri -- build` | Build optimized release binaries and package the per-user NSIS installer |
 | `cargo check --manifest-path src-tauri/Cargo.toml` | Check native Rust sources for compiler diagnostics |
@@ -66,25 +66,18 @@ Tangan includes eight focused utilities:
 
 ## Build a release
 
-Stage the bundled engines with `npm run prepare:binaries`, then use the
-[build helper](scripts/README.md) to synchronize versions, run frontend and
-native checks, and package without launching the installer:
+Stage the bundled engines with `npm run prepare:binaries`, then run the
+[build helper](scripts/README.md) to bump versions, run checks, and build the
+per-user NSIS installer under `src-tauri/target/release/bundle/nsis/`:
 
 ```powershell
 npm run build:install -- -Bump patch -NoInstall
 ```
 
-The per-user Windows installer is written to
-`src-tauri/target/release/bundle/nsis/`. To build without changing the version,
-use `npm run tauri -- build`.
-
-Before distributing, review bundled licenses and provenance, including the
-matching FFmpeg source/build provenance. Smoke-test the installed app for saved
-preferences, export collisions, cancellation, and bundled FFmpeg, qpdf, and PDF
-resources. Automated checks do not establish installed-app or visual acceptance.
-
-Record notable release outcomes in [CHANGELOG.md](CHANGELOG.md). Internal
-maintenance notes in `docs/` are kept locally and excluded from version control.
+To build without changing the version, use `npm run tauri -- build -- --locked`.
+See `docs/RELEASE_RUNBOOK.md` (local, gitignored) for the full release
+checklist, including bundled license/provenance review and installed-app smoke
+testing. Record notable release outcomes in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

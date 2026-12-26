@@ -86,17 +86,19 @@ export function Slider({
   onChange,
   min = 0,
   max = 100,
+  ariaLabel,
 }: {
   value: number
   onChange: (value: number) => void
   min?: number
   max?: number
+  ariaLabel: string
 }) {
   const pct = ((value - min) / (max - min)) * 100
 
   return (
     <input
-      aria-label="Quality"
+      aria-label={ariaLabel}
       type="range"
       min={min}
       max={max}
@@ -131,6 +133,7 @@ export function StepSlider<T extends string>({
   return (
     <input
       aria-label={ariaLabel}
+      aria-valuetext={options[safeIndex]?.label}
       type="range"
       min={0}
       max={max}
@@ -189,11 +192,19 @@ export function Checkbox({
 }
 
 export function ProgressBar({ value }: { value: number }) {
+  const percent = Math.max(0, Math.min(100, value))
   return (
-    <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+    <div
+      role="progressbar"
+      aria-label="Progress"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(percent)}
+      className="h-1.5 w-full rounded-full bg-muted overflow-hidden"
+    >
       <div
         className="h-full rounded-full bg-foreground transition-[width] duration-300 ease-out"
-        style={{ width: `${Math.max(0, Math.min(100, value))}%` }}
+        style={{ width: `${percent}%` }}
       />
     </div>
   )

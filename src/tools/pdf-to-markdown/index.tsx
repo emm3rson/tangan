@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Button, ProgressBar } from '@/components/ui'
 import { DocumentIcon, FolderIcon, RotateCcwIcon } from '@/components/ui/icons'
 import { Completion } from '@/components/processing/Completion'
@@ -29,23 +29,49 @@ export function PdfToMarkdown() {
   const [currentFile, setCurrentFile] = useState<string>()
   const [result, setResult] = useState<BatchResult & { destination: string }>()
   const [error, setError] = useState<string>()
+  const intakeGenerationRef = useRef(0)
+  const phaseRef = useRef<Phase>('empty')
+
+  const updatePhase = (next: Phase) => {
+    phaseRef.current = next
+    setPhase(next)
+  }
+  const intakeIsActive = () =>
+    phaseRef.current !== 'processing' && phaseRef.current !== 'done'
 
   const addFiles = async (paths?: string[]) => {
-    const selected = paths ?? (await desktop.pickFiles('pdf'))
-    if (selected.length === 0) return
-    const inspected = await desktop.inspectPdfs(selected)
-    if (inspected.length === 0) return
-    setFiles((prev) => appendUniqueByPath(prev, inspected))
-    setPhase('editing')
+    if (!intakeIsActive()) return
+    const intakeGeneration = intakeGenerationRef.current
+    try {
+      const selected = paths ?? (await desktop.pickFiles('pdf'))
+      if (
+        selected.length === 0 ||
+        intakeGeneration !== intakeGenerationRef.current ||
+        !intakeIsActive()
+      )
+        return
+      const inspected = await desktop.inspectPdfs(selected)
+      if (intakeGeneration !== intakeGenerationRef.current || !intakeIsActive())
+        return
+      if (inspected.length === 0) return
+      setFiles((prev) => appendUniqueByPath(prev, inspected))
+      setError(undefined)
+      updatePhase('editing')
+    } catch (e) {
+      if (intakeGeneration === intakeGenerationRef.current && intakeIsActive()) {
+        setError(getErrorMessage(e))
+      }
+    }
   }
 
   const reset = () => {
+    intakeGenerationRef.current += 1
     setFiles([])
     setProgress(0)
     setCurrentFile(undefined)
     setResult(undefined)
     setError(undefined)
-    setPhase('empty')
+    updatePhase('empty')
   }
 
   const removeFile = (path: string) => {
@@ -67,7 +93,7 @@ export function PdfToMarkdown() {
       return
     }
     setError(undefined)
-    setPhase('processing')
+    updatePhase('processing')
     setProgress(0)
 
     const onProgress = ({
@@ -79,7 +105,7 @@ export function PdfToMarkdown() {
       total: number
       currentFile?: string
     }) => {
-      setProgress(Math.round((completed / total) * 100))
+      setProgress(total > 0 ? Math.round((completed / total) * 100) : 0)
       setCurrentFile(active)
     }
 
@@ -92,9 +118,9 @@ export function PdfToMarkdown() {
         onProgress
       )
       setResult({ ...batchResult, destination })
-      setPhase('done')
+      updatePhase('done')
     } catch (e) {
-      setPhase('editing')
+      updatePhase('editing')
       setError(getErrorMessage(e))
     }
   }
@@ -102,6 +128,14 @@ export function PdfToMarkdown() {
   if (phase === 'empty') {
     return (
       <div className="mx-auto max-w-[560px] pt-6">
+        {error && (
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
+            {error}
+          </div>
+        )}
         <DropZone
           onAdd={addFiles}
           label="Drop PDFs here"
@@ -170,13 +204,9 @@ export function PdfToMarkdown() {
   const statuses = (file: InputFile): RowStatus =>
     file.status === 'invalid'
       ? 'failed'
-      : phase !== 'processing'
-        ? 'idle'
-        : result?.items.find((item) => item.sourcePath === file.path)?.success
-          ? 'done'
-          : currentFile === file.path
-            ? 'processing'
-            : 'idle'
+      : phase === 'processing' && currentFile === file.path
+        ? 'processing'
+        : 'idle'
 
   const skipped = files.filter((file) => file.status === 'invalid').length
   const readyCount = files.filter((file) => file.status === 'ready').length
@@ -192,7 +222,7 @@ export function PdfToMarkdown() {
             onClear={reset}
           />
         ) : (
-          <div className="mb-3.5">
+          <div className="mb-3.5" role="status" aria-live="polite" aria-busy="true">
             <div className="flex items-center justify-between mb-2">
               <span className="text-[13.5px] font-medium">
                 Converting {Math.min(doneCount + 1, readyCount)} of{' '}
@@ -207,7 +237,10 @@ export function PdfToMarkdown() {
         )}
 
         {error && (
-          <div className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger">
+          <div
+            role="alert"
+            className="mb-3.5 rounded-[var(--radius)] border border-danger/25 bg-danger-surface/70 px-4 py-3 text-[13px] text-danger"
+          >
             {error}
           </div>
         )}

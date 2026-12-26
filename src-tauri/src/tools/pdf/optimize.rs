@@ -1,9 +1,9 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::errors::{ProcessingError, ProcessingErrorDto};
@@ -12,6 +12,8 @@ use crate::models::{
   PdfOptimizationProgress, PdfOptimizeBatchStatus, PdfOptimizeOutcome,
 };
 use crate::services::export;
+use crate::services::jobs::JobRegistry;
+use crate::services::process::{command, lock};
 
 use super::qpdf;
 
@@ -20,49 +22,26 @@ pub const EVENT_PROGRESS: &str = "pdf-optimize-progress";
 const STDERR_TAIL_LINES: usize = 10;
 const POLL_INTERVAL: Duration = Duration::from_millis(80);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JobState {
-  Running,
-  CancelRequested,
-}
+static JOBS: JobRegistry = JobRegistry::new();
 
-static JOBS: OnceLock<Mutex<HashMap<String, JobState>>> = OnceLock::new();
-
-fn jobs() -> &'static Mutex<HashMap<String, JobState>> {
-  JOBS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
+#[cfg(test)]
 pub fn register_job(job_id: &str) {
-  jobs()
-    .lock()
-    .unwrap()
-    .insert(job_id.to_string(), JobState::Running);
+  JOBS.register(job_id);
 }
 
+#[cfg(test)]
 pub fn unregister_job(job_id: &str) {
-  jobs().lock().unwrap().remove(job_id);
+  JOBS.unregister(job_id);
 }
 
+/// Requests cancellation of a job, including one that has not registered yet.
+/// Returns `false` only when the job is already canceling.
 pub fn cancel_job(job_id: &str) -> bool {
-  let mut map = jobs().lock().unwrap();
-  if let Some(state) = map.get_mut(job_id) {
-    if *state == JobState::Running {
-      *state = JobState::CancelRequested;
-      return true;
-    }
-  }
-  false
+  JOBS.cancel(job_id)
 }
 
 fn is_cancel_requested(job_id: &str) -> bool {
-  jobs().lock().unwrap().get(job_id) == Some(&JobState::CancelRequested)
-}
-
-struct JobGuard(String);
-impl Drop for JobGuard {
-  fn drop(&mut self) {
-    unregister_job(&self.0);
-  }
+  JOBS.is_cancel_requested(job_id)
 }
 
 /// Returns the exact qpdf arguments for a preset (excluding input/output and `--progress`).
@@ -141,7 +120,7 @@ struct BatchEmitter {
 
 impl BatchEmitter {
   fn snapshot(&self) {
-    let current = self.current_file.lock().unwrap().clone();
+    let current = lock(&self.current_file).clone();
     let (current_file, current_file_percent) = match current {
       Some((name, pct)) => (Some(name), Some(pct)),
       None => (None, None),
@@ -157,13 +136,13 @@ impl BatchEmitter {
   }
 
   fn start_file(&self, name: &str) {
-    *self.current_file.lock().unwrap() = Some((name.to_string(), 0.0));
+    *lock(&self.current_file) = Some((name.to_string(), 0.0));
     self.snapshot();
   }
 
   fn update_percent(&self, percent: f64) {
     {
-      let mut current = self.current_file.lock().unwrap();
+      let mut current = lock(&self.current_file);
       match current.as_mut() {
         Some((_, slot)) => *slot = percent,
         None => return,
@@ -173,7 +152,7 @@ impl BatchEmitter {
   }
 
   fn finish_file(&self) {
-    *self.current_file.lock().unwrap() = None;
+    *lock(&self.current_file) = None;
     self.snapshot();
   }
 }
@@ -210,8 +189,7 @@ where
 
   let qpdf_bin = qpdf::resolve_qpdf_binary()?;
 
-  register_job(&request.job_id);
-  let _guard = JobGuard(request.job_id.clone());
+  let _guard = JOBS.start(&request.job_id);
 
   let emitter = Arc::new(BatchEmitter {
     job_id: request.job_id.clone(),
@@ -370,7 +348,7 @@ fn optimize_one_file(
   let partial = staged.as_ref();
   let args = build_qpdf_args(preset, input, partial);
 
-  let mut child = match Command::new(qpdf_bin)
+  let mut child = match command(qpdf_bin)
     .args(&args)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -412,7 +390,7 @@ fn optimize_one_file(
     for line in reader.lines() {
       let Ok(line) = line else { break };
       let sanitized = sanitize_stderr_line(&line);
-      let mut tail = tail_clone.lock().unwrap();
+      let mut tail = lock(&tail_clone);
       if tail.len() >= STDERR_TAIL_LINES {
         tail.pop_front();
       }
@@ -481,7 +459,7 @@ fn optimize_one_file(
 
   // Keep validation cancelable too: qpdf --check is another native process and
   // must not make a canceled batch wait indefinitely.
-  let mut check_child = match Command::new(qpdf_bin)
+  let mut check_child = match command(qpdf_bin)
     .arg("--check")
     .arg(partial)
     .stdin(Stdio::null())
@@ -573,7 +551,7 @@ fn sanitize_stderr_line(line: &str) -> String {
 }
 
 fn tail_message(tail: &Mutex<VecDeque<String>>) -> String {
-  let tail = tail.lock().unwrap();
+  let tail = lock(tail);
   tail.iter().cloned().collect::<Vec<_>>().join(" | ")
 }
 
@@ -673,8 +651,37 @@ mod tests {
   }
 
   #[test]
-  fn cancel_unknown_job_returns_false() {
-    assert!(!cancel_job("no-such-job-ever-pdf"));
+  fn cancel_before_registration_is_remembered() {
+    let job_id = format!("pdf-test-early-cancel-{}", std::process::id());
+    assert!(cancel_job(&job_id));
+    register_job(&job_id);
+    assert!(
+      is_cancel_requested(&job_id),
+      "early cancel must not be lost"
+    );
+    unregister_job(&job_id);
+  }
+
+  #[test]
+  fn pre_canceled_batch_starts_no_files() {
+    if staged_qpdf().is_none() {
+      return;
+    }
+    let dir = temp_dir();
+    let job_id = format!("pdf-test-pre-cancel-{}", std::process::id());
+    assert!(cancel_job(&job_id));
+    let request = OptimizePdfsRequest {
+      files: Vec::new(),
+      output_directory: dir.to_string_lossy().into_owned(),
+      preset: PdfOptimizationPreset::Lossless,
+      job_id: job_id.clone(),
+    };
+    let files = vec![dir.join("a.pdf")];
+    let result = run_batch(&files, &dir, &request, |_| {}).unwrap();
+    assert_eq!(result.status, PdfOptimizeBatchStatus::Canceled);
+    assert!(result.items.is_empty());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]
@@ -821,6 +828,78 @@ mod tests {
   }
 
   #[test]
+  fn qpdf_json_detects_nested_inherited_signature_field() {
+    use lopdf::{dictionary, Document, Object};
+
+    let Some(bin) = staged_qpdf() else { return };
+    let dir = temp_dir();
+    let base = dir.join("base.pdf");
+    write_minimal_pdf(&base, "nested signature");
+
+    // Field tree: group (no /FT) -> intermediate (/FT /Sig inherited) -> leaf.
+    let mut doc = Document::load(&base).unwrap();
+    let group = doc.new_object_id();
+    let middle = doc.new_object_id();
+    let leaf = doc.add_object(dictionary! {
+      "T" => Object::string_literal("leaf"),
+      "Subtype" => "Widget",
+      "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+      "Parent" => middle,
+    });
+    doc.objects.insert(
+      middle,
+      Object::Dictionary(dictionary! {
+        "T" => Object::string_literal("middle"),
+        "FT" => "Sig",
+        "Parent" => group,
+        "Kids" => vec![leaf.into()],
+      }),
+    );
+    doc.objects.insert(
+      group,
+      Object::Dictionary(dictionary! {
+        "T" => Object::string_literal("group"),
+        "Kids" => vec![middle.into()],
+      }),
+    );
+    let form = doc.add_object(dictionary! { "Fields" => vec![group.into()] });
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    let pages = doc
+      .get_dictionary(root)
+      .unwrap()
+      .get(b"Pages")
+      .unwrap()
+      .as_reference()
+      .unwrap();
+    let first_page = doc
+      .get_dictionary(pages)
+      .unwrap()
+      .get(b"Kids")
+      .unwrap()
+      .as_array()
+      .unwrap()[0]
+      .as_reference()
+      .unwrap();
+    doc
+      .get_object_mut(first_page)
+      .unwrap()
+      .as_dict_mut()
+      .unwrap()
+      .set("Annots", vec![leaf.into()]);
+    doc
+      .get_object_mut(root)
+      .unwrap()
+      .as_dict_mut()
+      .unwrap()
+      .set("AcroForm", form);
+    let signed = dir.join("nested-sig.pdf");
+    doc.save(&signed).unwrap();
+
+    assert!(super::super::inspect::has_signature_field(&bin, &signed).unwrap());
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
   fn qpdf_encrypted_detection() {
     let Some(bin) = staged_qpdf() else { return };
     let dir = temp_dir();
@@ -828,7 +907,7 @@ mod tests {
     write_minimal_pdf(&plain, "plain");
     let enc = dir.join("enc.pdf");
     // encrypt with qpdf
-    let out = Command::new(&bin)
+    let out = command(&bin)
       .args([
         "--encrypt",
         "user",
@@ -885,11 +964,7 @@ mod tests {
       assert!(Path::new(out_path).exists());
       // Validate qpdf --check passes (already done in optimize, but double check)
       let bin = staged_qpdf().unwrap();
-      let check = Command::new(&bin)
-        .arg("--check")
-        .arg(out_path)
-        .output()
-        .unwrap();
+      let check = command(&bin).arg("--check").arg(out_path).output().unwrap();
       assert!(check.status.success());
       // No partial left
       assert!(!out.join("doc.part-").exists());
@@ -916,7 +991,7 @@ mod tests {
     let first_out = out.join("source-optimized.pdf");
     // Use qpdf directly to create an optimized version
     let args = build_qpdf_args(PdfOptimizationPreset::Lossless, &pdf, &first_out);
-    let status = Command::new(&bin).args(&args).output().unwrap().status;
+    let status = command(&bin).args(&args).output().unwrap().status;
     assert!(status.success());
     // Now try to optimize the already-optimized file; it should be alreadyOptimized (no new file)
     // Place the optimized file as source and try to optimize again to same out dir (collision case will create -optimized-2.pdf if it were to succeed)

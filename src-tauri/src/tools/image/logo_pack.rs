@@ -132,6 +132,7 @@ pub fn generate(
     PackSource::Raster(img)
   };
 
+  let asset_ids = unique_asset_ids(asset_ids);
   let pack_dir = export::create_pack_dir(output_dir, PACK_FOLDER_NAME)?;
   let total = asset_ids.len() as u32;
   let mut items = Vec::with_capacity(asset_ids.len());
@@ -142,6 +143,13 @@ pub fn generate(
   }
 
   let succeeded = items.iter().filter(|item| item.success).count() as u32;
+  // A run that wrote nothing must not leave an empty pack folder behind; the
+  // export root is reported instead.
+  let pack_dir = if succeeded == 0 && std::fs::remove_dir(&pack_dir).is_ok() {
+    output_dir.to_path_buf()
+  } else {
+    pack_dir
+  };
   Ok((
     pack_dir,
     BatchResult {
@@ -151,6 +159,18 @@ pub fn generate(
       items,
     },
   ))
+}
+
+/// Drops repeated asset ids, keeping first-seen order, so each asset is
+/// generated (and reported) once.
+fn unique_asset_ids(asset_ids: &[String]) -> Vec<&str> {
+  let mut unique: Vec<&str> = Vec::with_capacity(asset_ids.len());
+  for id in asset_ids {
+    if !unique.contains(&id.as_str()) {
+      unique.push(id);
+    }
+  }
+  unique
 }
 
 fn generate_asset(source: &PackSource, output_dir: &Path, asset_id: &str) -> FileResult {
@@ -330,6 +350,45 @@ mod tests {
     assert_eq!(result.succeeded, 1);
     assert!(pack_dir.join("icon-192.png").exists());
     assert!(!pack_dir.join("favicon.ico").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn duplicate_asset_ids_are_generated_once_in_order() {
+    let dir = temp_dir();
+    let source = dir.join("logo.png");
+    write_fixture_png(&source, 512);
+
+    let ids: Vec<String> = ["icon-192", "favicon-16", "icon-192", "favicon-16"]
+      .map(String::from)
+      .to_vec();
+    let (pack_dir, result) = generate(&source, &dir, &ids, noop_progress).unwrap();
+    assert_eq!((result.total, result.succeeded, result.failed), (2, 2, 0));
+    let names: Vec<&str> = result
+      .items
+      .iter()
+      .map(|i| i.source_path.as_str())
+      .collect();
+    assert_eq!(names, ["icon-192.png", "favicon-16x16.png"]);
+    assert!(pack_dir.join("icon-192.png").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn run_that_writes_nothing_removes_the_new_pack_folder() {
+    let dir = temp_dir();
+    let source = dir.join("logo.png");
+    write_fixture_png(&source, 512);
+
+    for ids in [Vec::new(), vec!["no-such-asset".to_string()]] {
+      let (reported, result) = generate(&source, &dir, &ids, noop_progress).unwrap();
+      assert_eq!(result.succeeded, 0);
+      assert!(
+        !dir.join("web-pack").exists(),
+        "empty pack folder left behind"
+      );
+      assert_eq!(reported, dir);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
   }
 

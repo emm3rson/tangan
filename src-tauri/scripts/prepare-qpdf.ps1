@@ -1,6 +1,6 @@
 # Stages the pinned qpdf build used by the Optimize PDFs tool.
 #
-# Downloads the immutable qpdf 12.4.2 MSVC64 archive, verifies its
+# Downloads the immutable qpdf 12.4.4 MSVC64 archive, verifies its
 # SHA-256 (fail closed on mismatch), and copies only qpdf.exe plus its
 # nine required DLLs, plus license/provenance, into src-tauri/resources/qpdf/.
 # Run manually from the repo root before packaging:
@@ -11,10 +11,10 @@
 
 $ErrorActionPreference = 'Stop'
 
-$Version = '12.4.2'
+$Version = '12.4.4'
 $ArchiveName = "qpdf-$Version-msvc64.zip"
 $DownloadUrl = "https://github.com/qpdf/qpdf/releases/download/v$Version/$ArchiveName"
-$ExpectedSha256 = 'db87077e683630c1217e0e8f9a20a9749d952ab676e881c3689187763a5de25d'
+$ExpectedSha256 = '1923ff288877af3ed67dcf3cfa2ef17eebb7e7b230f6775beeb2aa85dbd6cdad'
 $UpstreamUrl = 'https://github.com/qpdf/qpdf'
 $LicenseUrl = "https://raw.githubusercontent.com/qpdf/qpdf/v$Version/LICENSE.txt"
 $LicenseSha256 = 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'

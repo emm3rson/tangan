@@ -163,7 +163,7 @@ fn trace_to_svg(
       (width, height)
     };
   if options.color_mode == TraceColorMode::Binary {
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
       if pixel[3] == 0 {
         // Transparent pixels remain on the white side of the binary threshold.
         pixel[..3].fill(255);

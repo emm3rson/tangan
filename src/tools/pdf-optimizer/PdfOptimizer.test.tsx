@@ -130,7 +130,7 @@ describe('PdfOptimizer', () => {
     renderWithProviders(<PdfOptimizer />)
     await user.click(screen.getByText('Drop PDFs here'))
     // lossless should be selected
-    expect(screen.getByRole('button', { name: 'Lossless' })).toHaveClass('bg-elevated')
+    expect(screen.getByRole('button', { name: 'Lossless' })).toHaveAttribute('aria-pressed', 'true')
     await user.click(screen.getByRole('button', { name: 'Smaller File' }))
     await waitFor(() => {
       const prefs = JSON.parse(localStorage.getItem('toolbox.settings') ?? '{}').tool.pdfOptimizer
@@ -184,17 +184,13 @@ describe('PdfOptimizer', () => {
     await user.click(screen.getByRole('button', { name: /cancel/i }))
     expect(mockTauri.cancelPdfOptimizationJob).toHaveBeenCalledWith(captured)
     expect(screen.getByRole('button', { name: 'Canceling…' })).toBeDisabled()
-    resolve(
-      canceledBatch([
-        optimizedItem('C:\\a.pdf'),
-        {
-          sourcePath: 'C:\\b.pdf',
-          outcome: 'canceled',
-          originalSize: 1000,
-          error: { code: 'CANCELED', message: 'Processing canceled' },
-        } as unknown as ReturnType<typeof optimizedItem>,
-      ])
-    )
+    const canceledItem: OptimizePdfBatchResult['items'][number] = {
+      sourcePath: 'C:\\b.pdf',
+      outcome: 'canceled',
+      originalSize: 1000,
+      error: { code: 'CANCELED', message: 'Processing canceled' },
+    }
+    resolve(canceledBatch([optimizedItem('C:\\a.pdf'), canceledItem]))
     expect(await screen.findByText('Batch canceled')).toBeInTheDocument()
     expect(screen.getByText(/1 of 2 files finished before cancellation/i)).toBeInTheDocument()
   })
@@ -218,7 +214,7 @@ describe('PdfOptimizer', () => {
     expect(screen.getByText('Optimized files')).toBeInTheDocument()
     expect(screen.getByText('Already well optimized')).toBeInTheDocument()
     expect(screen.getByText('1 file could not be processed')).toBeInTheDocument()
-    // Size math: 2 MB -> 0.98 MB? Actually formatBytes 2_000_000 ~ 1.9 MB
+    expect(screen.getAllByText(/50% smaller/)).toHaveLength(2)
     expect(screen.getByText(/Saved to/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /open folder/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /optimize more pdfs/i })).toBeInTheDocument()

@@ -58,7 +58,7 @@ export interface TraceImagesRequest extends TraceOptions {
   files: string[]
   outputDirectory: string
 }
-export interface ConvertPdfsRequest { files: string[]; outputDirectory: string; jobId?: string }
+export interface ConvertPdfsRequest { files: string[]; outputDirectory: string }
 export interface GenerateLogoPackRequest { sourcePath: string; outputDirectory: string; assetIds: string[] }
 export interface LogoAssetDefinition { id: string; filename: string; width: number; height: number; format: 'png' | 'ico'; defaultEnabled: boolean }
 export interface GenerateLogoPackResult { packDirectory: string; batch: BatchResult }

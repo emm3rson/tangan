@@ -2,6 +2,15 @@
 
 Outcome-focused history of completed releases and capabilities.
 
+## Unreleased
+
+### Engine security, processing safety, and accessibility
+
+- Upgraded bundled qpdf staging to 12.4.4 to address published PDF parsing vulnerabilities.
+- Suppressed Windows console window flashes during bundled FFmpeg, FFprobe, and qpdf runs, and preserved early batch cancellation requests.
+- Enforced dimension, pixel, and 20 MiB SVG size limits across WebP decoding, image resizing, and SVG loading, and prevented empty Web Logo Pack folders or duplicate asset ID failures.
+- Hardened file intake, palette extraction, settings loading, and Trace to SVG export cancellation against stale async updates, and fixed palette loupe theme tokens and keyboard/screen-reader accessibility across tools and shared controls.
+
 ## Release v0.6.1 - 2026-12-04
 
 ### Reliable local exports and progress

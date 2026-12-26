@@ -116,7 +116,7 @@ export function resetMockTauri(): void {
   mockTauri.pickFiles.mockReset().mockResolvedValue([])
   mockTauri.pickFolder.mockReset().mockResolvedValue(null)
   mockTauri.openFolder.mockReset().mockResolvedValue(undefined)
-  mockTauri.getVersion.mockReset().mockResolvedValue('0.3.1')
+  mockTauri.getVersion.mockReset().mockResolvedValue('0.6.1')
 }
 
 

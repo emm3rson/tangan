@@ -55,6 +55,7 @@ export function App() {
           <button
             onClick={() => setRoute({ view: 'settings' })}
             aria-label="Settings"
+            aria-current={route.view === 'settings' ? 'page' : undefined}
             className={cx(
               'grid h-8 w-8 place-items-center rounded-[var(--radius-sm)] transition-colors',
               route.view === 'settings'

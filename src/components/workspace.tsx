@@ -373,6 +373,8 @@ export function ResizePanel({
   return (
     <div className="rounded-[var(--radius)] border border-border bg-card/60">
       <button
+        type="button"
+        aria-expanded={open}
         onClick={() => setOpen(!open)}
         className="flex w-full items-center justify-between px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
@@ -478,6 +480,7 @@ function NumberField({
       </span>
       <div className="relative">
         <input
+          inputMode="numeric"
           value={value}
           onChange={(e) =>
             onChange(Number(e.target.value.replace(/\D/g, '')))

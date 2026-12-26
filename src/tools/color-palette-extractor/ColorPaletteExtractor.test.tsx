@@ -349,6 +349,18 @@ describe('ColorPaletteExtractor editor', () => {
     expect(screen.getByText('other.png')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
   })
+
+  it('nudges sample pins with arrow keys and supports Shift for larger steps', async () => {
+    const user = await open()
+
+    const handle = screen.getByRole('button', { name: 'Sample handle 1: #FF0000' })
+    expect(handle).toHaveAttribute('aria-pressed', 'true')
+    handle.focus()
+    await user.keyboard('{ArrowRight}{Shift>}{ArrowDown}{/Shift}')
+
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+    expect(handle).toHaveAttribute('aria-valuetext', '#FF0000')
+  })
 })
 
 describe('sessionReducer', () => {

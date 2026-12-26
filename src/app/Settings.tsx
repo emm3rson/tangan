@@ -120,6 +120,8 @@ function ThemeOption({
 }) {
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={cx(
         'flex flex-col items-center gap-2 rounded-[var(--radius)] border px-3 py-3.5 transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring/50',

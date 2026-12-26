@@ -23,11 +23,10 @@ both npm manifests synchronized. Cargo updates workspace versions offline while
 retaining locked dependencies. Update failures restore the original version
 files and stop the script.
 
-Validation runs frontend typecheck, lint, and tests, followed by native
-formatting, Clippy, and tests. Tauri builds the frontend through
-`beforeBuildCommand` and packages the installer, so the frontend builds once.
-The helper checks that the build produced the expected versioned x64 NSIS
-installer, then launches it unless `-NoInstall` is passed.
+Unless `-SkipChecks` is passed, the helper runs the release validation suite
+(see `docs/RELEASE_RUNBOOK.md`) before calling `npm run tauri -- build -- --locked`.
+It verifies that the expected versioned x64 NSIS installer was rebuilt, then
+launches it unless `-NoInstall` is passed.
 
 See [Build a release](../README.md#build-a-release) for distribution checks and
 installer output locations.

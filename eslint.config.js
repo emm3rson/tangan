@@ -1,11 +1,12 @@
 import js from '@eslint/js'
+import { defineConfig } from 'eslint/config'
 import tseslint from 'typescript-eslint'
 import reactHooks from 'eslint-plugin-react-hooks'
 
-export default tseslint.config(
+export default defineConfig(
   { ignores: ['dist', 'src-tauri', 'node_modules'] },
   js.configs.recommended,
-  ...tseslint.configs.recommended,
+  tseslint.configs.recommended,
   {
     plugins: { 'react-hooks': reactHooks },
     rules: {
